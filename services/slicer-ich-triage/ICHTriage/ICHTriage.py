@@ -1,5 +1,6 @@
 import http.server
 import json
+import logging
 import socket
 import threading
 import time
@@ -15,7 +16,7 @@ from slicer.ScriptedLoadableModule import (
     ScriptedLoadableModuleWidget,
 )
 
-from ICHTriageLib import dicomweb
+from ICHTriageLib import contract, dicomweb
 
 #
 # ICHTriage
@@ -37,7 +38,7 @@ class ICHTriage(ScriptedLoadableModule):
         self.parent.contributors = ["LoveTechwCat (ich-triage)"]
         self.parent.helpText = _("""
 Radiologist module of the ICH (intracerebral hemorrhage) AI triage system.
-This first version only stores the PACS DICOMweb address and checks the connection to it.
+Lists the newest studies in the PACS and opens one over DICOMweb.
 See <a href="https://github.com/LoveTechwCat/ich-triage/tree/main/services/slicer-ich-triage">the module README</a>.
 """)
         self.parent.acknowledgementText = _("""
@@ -79,6 +80,16 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.ui.pacsUrlLineEdit.connect("editingFinished()", self.onPacsUrlEdited)
         self.ui.checkConnectionButton.connect("clicked(bool)", self.onCheckConnection)
 
+        table = self.ui.studiesTable
+        table.setColumnCount(len(self.STUDY_COLUMNS))
+        table.setHorizontalHeaderLabels([title for title, _ in self.STUDY_COLUMNS])
+        table.horizontalHeader().setStretchLastSection(True)
+        table.verticalHeader().hide()
+        self.studies = []
+        self.ui.refreshStudiesButton.connect("clicked(bool)", self.onRefreshStudies)
+        self.ui.openStudyButton.connect("clicked(bool)", self.onOpenStudy)
+        table.connect("cellDoubleClicked(int,int)", lambda row, column: self.onOpenStudy())
+
         # Stretch so the panel content stays at the top.
         self.layout.addStretch(1)
 
@@ -89,6 +100,13 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         color = "#1a7f37" if ok else "#cf222e"
         self.ui.statusTextEdit.setStyleSheet(f"QPlainTextEdit {{ color: {color}; background: transparent; }}")
         self.ui.statusTextEdit.plainText = text
+
+    STUDY_COLUMNS = (
+        ("Date", lambda s: _formatDate(s.study_date, s.study_time)),
+        ("Patient", lambda s: s.patient_name.replace("^", " ")),
+        ("Accession", lambda s: s.accession),
+        ("Description", lambda s: s.description),
+    )
 
     def onPacsUrlEdited(self) -> bool:
         try:
@@ -118,6 +136,54 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             self._showStatus(dicomweb.format_result(result), ok=True)
         finally:
             self.ui.checkConnectionButton.enabled = True
+
+    def _setStudyStatus(self, text: str, ok: bool = True) -> None:
+        self.ui.studyStatusLabel.setStyleSheet("" if ok else "color: #cf222e;")
+        self.ui.studyStatusLabel.text = text
+
+    def onRefreshStudies(self) -> None:
+        if not self.onPacsUrlEdited():
+            return
+        try:
+            with slicer.util.WaitCursor():
+                self.studies = self.logic.searchStudies()
+        except (dicomweb.DicomWebError, dicomweb.UrlError) as error:
+            self._setStudyStatus(_("Search failed: {error}").format(error=error), ok=False)
+            return
+        table = self.ui.studiesTable
+        table.setRowCount(len(self.studies))
+        for row, study in enumerate(self.studies):
+            for column, (_title, value) in enumerate(self.STUDY_COLUMNS):
+                table.setItem(row, column, qt.QTableWidgetItem(value(study)))
+        table.resizeColumnsToContents()
+        if not self.studies:
+            self._setStudyStatus(_("No studies in the PACS."))
+        elif len(self.studies) == 1:
+            self._setStudyStatus(_("1 study."))
+        else:
+            self._setStudyStatus(_("{count} newest studies.").format(count=len(self.studies)))
+
+    def selectedStudy(self):
+        rows = {index.row() for index in self.ui.studiesTable.selectedIndexes()}
+        return self.studies[rows.pop()] if len(rows) == 1 else None
+
+    def onOpenStudy(self) -> None:
+        study = self.selectedStudy()
+        if study is None:
+            self._setStudyStatus(_("Select a study first."), ok=False)
+            return
+        self.ui.openStudyButton.enabled = False
+        self._setStudyStatus(_("Opening the study ..."))
+        slicer.app.processEvents()
+        try:
+            with slicer.util.WaitCursor():
+                timing = self.logic.openStudy(study.study_uid)
+        except (dicomweb.DicomWebError, dicomweb.UrlError, contract.ContractError, RuntimeError, OSError) as error:
+            self._setStudyStatus(_("Could not open the study: {error}").format(error=error), ok=False)
+        else:
+            self._setStudyStatus(timing.summary())
+        finally:
+            self.ui.openStudyButton.enabled = True
 
 
 #
@@ -151,6 +217,60 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
     def checkConnection(self, pacsUrl: str | None = None) -> dicomweb.QidoCheckResult:
         """Run a one-study QIDO-RS search on the PACS. Raises dicomweb.DicomWebError or dicomweb.UrlError."""
         return dicomweb.check_qido(pacsUrl or self.pacsUrl(), timeout=self.CONNECTION_TIMEOUT_SECONDS)
+
+    def searchStudies(self, pacsUrl: str | None = None, limit: int = 50) -> list:
+        return dicomweb.search_studies(pacsUrl or self.pacsUrl(), limit=limit, timeout=self.CONNECTION_TIMEOUT_SECONDS)
+
+    def openStudy(self, studyUid: str, pacsUrl: str | None = None) -> "OpenTiming":
+        """Download the study's CT series into the DICOM database and show it. One study at a time: the scene is cleared.
+
+        Viewer PoC step 1 records the time from click to image, so the steps are timed.
+        """
+        from DICOMLib import DICOMUtils
+
+        url = pacsUrl or self.pacsUrl()
+        start = time.monotonic()
+        ct = contract.pick_ct_series(dicomweb.search_series(url, studyUid, timeout=self.CONNECTION_TIMEOUT_SECONDS))
+        searched = time.monotonic()
+        if not slicer.dicomDatabase or not slicer.dicomDatabase.isOpen:
+            raise RuntimeError(_("the Slicer DICOM database is not open; open the DICOM module once to create it"))
+        # Shows its own popup on download errors and returns what it imported.
+        imported = DICOMUtils.importFromDICOMWeb(dicomWebEndpoint=url, studyInstanceUID=studyUid, seriesInstanceUID=ct.series_uid)
+        if ct.series_uid not in (imported or []):
+            raise RuntimeError(_("the CT series could not be downloaded from the PACS"))
+        downloaded = time.monotonic()
+        slicer.mrmlScene.Clear()
+        nodeIds = DICOMUtils.loadSeriesByUID([ct.series_uid])
+        volumes = [slicer.mrmlScene.GetNodeByID(i) for i in nodeIds]
+        volumes = [v for v in volumes if v and v.IsA("vtkMRMLScalarVolumeNode")]
+        if not volumes:
+            raise RuntimeError(_("the CT series was downloaded but Slicer could not load it as a volume"))
+        slicer.util.setSliceViewerLayers(background=volumes[0], foreground=None, label=None, fit=True)
+        timing = OpenTiming(searched - start, downloaded - searched, time.monotonic() - downloaded, ct.instances)
+        # No patient data or UIDs in the log.
+        logging.info("ICH Triage: %s", timing.summary())
+        return timing
+
+
+class OpenTiming:
+    def __init__(self, search: float, download: float, load: float, images: int | None) -> None:
+        self.search, self.download, self.load, self.images = search, download, load, images
+
+    @property
+    def total(self) -> float:
+        return self.search + self.download + self.load
+
+    def summary(self) -> str:
+        images = f"{self.images} images, " if self.images else ""
+        return (f"Opened in {self.total:.1f} s ({images}search {self.search:.1f} s, "
+                f"download {self.download:.1f} s, load {self.load:.1f} s).")
+
+
+def _formatDate(date: str, time_: str) -> str:
+    if len(date) != 8:
+        return date
+    text = f"{date[:4]}-{date[4:6]}-{date[6:]}"
+    return f"{text} {time_[:2]}:{time_[2:4]}" if len(time_) >= 4 else text
 
 
 #
@@ -220,6 +340,9 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_CheckConnectionRefused,
             self.test_WidgetAsksForUrlFirst,
             self.test_WidgetShowsConnectionError,
+            self.test_SearchStudies,
+            self.test_WidgetListsStudies,
+            self.test_WidgetOpenNeedsASelection,
         ):
             self.setUp()
             try:
@@ -298,3 +421,35 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
         self.assertTrue(widget.ui.statusTextEdit.plainText.startswith("Connection failed:"), widget.ui.statusTextEdit.plainText)
         self.assertIn("connection refused", widget.ui.statusTextEdit.plainText)
         self.assertTrue(widget.ui.checkConnectionButton.enabled)
+
+    def test_SearchStudies(self):
+        self.delayDisplay("Study search against a fake PACS")
+        server, url = self._startFakePacs(hasStudies=True)
+        try:
+            studies = ICHTriageLogic().searchStudies(url)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual([s.study_uid for s in studies], [_SAMPLE_STUDY["0020000D"]["Value"][0]])
+
+    def test_WidgetListsStudies(self):
+        self.delayDisplay("Refresh fills the study table")
+        server, url = self._startFakePacs(hasStudies=True)
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        try:
+            widget.ui.pacsUrlLineEdit.text = url
+            widget.ui.refreshStudiesButton.click()
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(widget.ui.studiesTable.rowCount, 1)
+        self.assertEqual(widget.ui.studiesTable.item(0, 1).text(), "Test Synthetic")
+        self.assertEqual(widget.ui.studyStatusLabel.text, "1 study.")
+
+    def test_WidgetOpenNeedsASelection(self):
+        self.delayDisplay("Open study asks for a selection first")
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        widget.studies = []
+        widget.ui.studiesTable.setRowCount(0)
+        widget.ui.openStudyButton.click()
+        self.assertEqual(widget.ui.studyStatusLabel.text, "Select a study first.")

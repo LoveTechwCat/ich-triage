@@ -4,7 +4,7 @@
 
 A Python scripted module for 3D Slicer, the radiologists' reading workstation. The target: it shows the priority worklist, opens a study from the PACS, keeps the AI overlay off by default, shows the AI state and volume, lets the radiologist confirm or reject, loads a mask that arrives after the study is open, and saves a corrected mask as a new SEG.
 
-This first version is the skeleton: it stores the PACS DICOMweb address and checks the connection to it. It is the base for step 1 of the viewer PoC (open a study from dcm4chee over DICOMweb).
+Today it stores the PACS DICOMweb address, checks the connection, lists the newest studies and opens one (step 1 of the viewer PoC).
 
 Slicer is an installed application. This folder holds only our module, which Slicer loads from the repository; no Slicer source is copied or added as a submodule.
 
@@ -21,6 +21,9 @@ Implemented now:
 | Direction | Protocol | Content |
 |---|---|---|
 | PACS | QIDO-RS `GET {root}/studies?limit=1`, `Accept: application/dicom+json` (no auth, no proxy, 5 s timeout) | Connection check: 200 with a DICOM JSON array, or 204 when the PACS has no studies |
+| PACS | QIDO-RS `GET {root}/studies?limit=50&orderby=-StudyDate&orderby=-StudyTime&includefield=...` | Study list: date, patient, accession, description, modalities. `orderby` is a dcm4chee extension, so the module sorts again itself |
+| PACS | QIDO-RS `GET {root}/studies/{uid}/series?includefield=...` | Series of one study: modality, number, description, manufacturer, number of images |
+| PACS | WADO-RS through `DICOMUtils.importFromDICOMWeb`, one series | The CT series with the most images, into Slicer's DICOM database, then loaded and shown |
 | Application settings | `QSettings` key `ICHTriage/PacsDicomWebUrl` (default empty) | DICOMweb root, kept between Slicer sessions |
 
 The QIDO-RS behaviour was checked in the dcm4chee-arc-light source at tag `5.35.2`, the PACS version in staging (`QidoRS.java`). In staging the DICOMweb root is `http://<pacs-host>/dcm4chee-arc/aets/DCM4CHEE/rs`, served on port 80 through the OHIF nginx proxy ([`deploy/staging/pacs`](../../deploy/staging/pacs)). The check shows only whether the PACS answered and whether it holds at least one study; it never shows or logs patient data from the answer.
@@ -29,11 +32,13 @@ Planned:
 
 | Direction | Protocol | Content |
 |---|---|---|
-| PACS | DICOMweb QIDO-RS, WADO-RS; STOW-RS for corrected SEG | Studies, AI SEG and SR |
+| PACS | WADO-RS for the AI SEG and SR; STOW-RS for the corrected SEG | AI result, radiologist fix |
 | Triage API | REST + Server-Sent Events | Worklist, AI state, review, live events |
 | Keycloak | OIDC Authorization Code + PKCE through the system browser | Token for every request |
 
-Qt widgets are updated only from the main thread: a background thread reads SSE into a queue, and a `qt.QTimer` drains it. Today "Check connection" is a synchronous call with a 5 s timeout, so the panel is blocked for at most 5 s.
+Qt widgets are updated only from the main thread: a background thread reads SSE into a queue, and a `qt.QTimer` drains it. Today the calls are synchronous: "Check connection" and "Refresh" block the panel for at most 5 s each, and "Open study" until the CT series is downloaded and loaded (Slicer shows a progress dialog). Opening a study clears the scene, so one study is open at a time.
+
+"Open study" writes the time it took to the panel and to the Python log, split into search, download and load, for the viewer PoC. The log holds no patient data or UIDs.
 
 ## 3D Slicer version
 
@@ -100,7 +105,8 @@ CMakeLists.txt                 Extension (SlicerICHTriage), for packaging later
 ICHTriage/                     Scripted module, as created by the Extension Wizard
   CMakeLists.txt
   ICHTriage.py                 Module, Widget, Logic, Test
-  ICHTriageLib/dicomweb.py     DICOMweb client, standard library only
+  ICHTriageLib/dicomweb.py     DICOMweb client (connection check, study and series search), standard library only
+  ICHTriageLib/contract.py     What the module picks from a study's series
   Resources/UI/ICHTriage.ui
   Resources/Icons/ICHTriage.png
   Resources/requirements.txt
@@ -114,11 +120,11 @@ The module has no parameter node: its settings are application-wide (`QSettings`
 
 ## Status
 
-Skeleton. The PACS DICOMweb setting and connection check work; pytest and the Slicer self-test pass on Windows with Slicer 5.12.4. Not yet tried against a real dcm4chee. Nothing opens a study or talks to the triage API yet, and the extension has not been built with CMake.
+Viewer PoC step 1 is written: the study list and "Open study" work against a fake PACS in the self-test (study search only; the download is not covered there). pytest and the Slicer self-test pass on Windows with Slicer 5.12.4. Not yet tried against a real dcm4chee. Nothing loads the AI result or talks to the triage API yet, and the extension has not been built with CMake.
 
 ## Next steps
 
-- Viewer PoC step 1: open a study from dcm4chee over DICOMweb (`DICOMUtils.importFromDICOMWeb`) and record the time from click to image.
+- Record the open time of viewer PoC step 1 against the staging dcm4chee.
 - Then the rest of the six-step viewer PoC: load SEG and SR, minimal worklist and AI panel, late mask, save a corrected mask, AI down and back up.
-- Move "Check connection" to a background thread with the `qt.QTimer` queue once the module makes longer calls.
+- Move the PACS calls to a background thread with the `qt.QTimer` queue.
 - Log in with OIDC and PKCE before the PACS requires authentication.
