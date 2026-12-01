@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>ICHTriage</class>
+ <widget class="qMRMLWidget" name="ICHTriage">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>360</width>
+    <height>200</height>
+   </rect>
+  </property>
+  <layout class="QVBoxLayout" name="verticalLayout">
+   <item>
+    <widget class="ctkCollapsibleButton" name="pacsCollapsibleButton">
+     <property name="text">
+      <string>PACS</string>
+     </property>
+     <layout class="QVBoxLayout" name="pacsLayout">
+      <item>
+       <layout class="QFormLayout" name="pacsFormLayout">
+        <item row="0" column="0">
+         <widget class="QLabel" name="pacsUrlLabel">
+          <property name="text">
+           <string>DICOMweb URL:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="0" column="1">
+         <widget class="QLineEdit" name="pacsUrlLineEdit">
+          <property name="toolTip">
+           <string>DICOMweb root of the PACS (QIDO-RS, WADO-RS, STOW-RS). Saved in the application settings.</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <widget class="QPushButton" name="checkConnectionButton">
+        <property name="toolTip">
+         <string>Run a one-study QIDO-RS search (GET /studies?limit=1) on the PACS.</string>
+        </property>
+        <property name="text">
+         <string>Check connection</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPlainTextEdit" name="statusTextEdit">
+        <property name="maximumSize">
+         <size>
+          <width>16777215</width>
+          <height>96</height>
+         </size>
+        </property>
+        <property name="frameShape">
+         <enum>QFrame::NoFrame</enum>
+        </property>
+        <property name="readOnly">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>qMRMLWidget</class>
+   <extends>QWidget</extends>
+   <header>qMRMLWidget.h</header>
+   <container>1</container>
+  </customwidget>
+  <customwidget>
+   <class>ctkCollapsibleButton</class>
+   <extends>QWidget</extends>
+   <header>ctkCollapsibleButton.h</header>
+   <container>1</container>
+  </customwidget>
+ </customwidgets>
+ <resources/>
+ <connections/>
+</ui>

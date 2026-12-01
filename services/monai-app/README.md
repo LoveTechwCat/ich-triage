@@ -2,33 +2,32 @@
 
 ## Purpose
 
-The MONAI Label app that holds the `hemorrhage` segmentation model (a MONAI bundle). The same app runs as two servers with different settings.
+The MONAI Label app for intracranial hemorrhage. One app holds two models and runs as two servers that differ only in `--conf models`.
 
 ## Architecture block
 
-AI inference (VLAN 30) and AI research (VLAN 40). Design: [D11](https://jikei25.github.io/ich-architecture/decisions.html#d11), [two servers](https://jikei25.github.io/ich-architecture/slicer.html#servers).
+AI inference (VLAN 30) and AI research (VLAN 40, server at the HCMUT lab). Design: [D11](https://jikei25.github.io/ich-architecture/decisions.html#d11), [D12](https://jikei25.github.io/ich-architecture/decisions.html#d12), [two servers](https://jikei25.github.io/ich-architecture/slicer.html#servers).
 
 | | Inference server | Research server |
 |---|---|---|
-| Called by | AI worker only | 3D Slicer with the MONAILabel extension |
-| Data | Identified volumes, during inference only | De-identified copies only |
-| Datastore (`--studies`) | Empty temporary folder | Gateway DICOMweb, de-identified copies |
-| Models | `hemorrhage` | `hemorrhage` plus interactive tools (SAM, scribbles) |
-| Trainers, active learning | Off | On |
-| Model version | Approved bundle from the registry | Latest bundle, for drafts |
+| Runs at | The hospital, VLAN 30, inference GPU | The HCMUT lab, the AI team's GPU; a site-to-site VPN opens only VLAN 40 |
+| Called by | AI worker only | 3D Slicer with the MONAILabel extension, on annotation PCs |
+| Model | `hemorrhage_approved`, the approved registry version, never trained | `hemorrhage_dev`, with trainer and active learning |
+| Datastore (`--studies`) | Empty folder; the upload is deleted after the response | Research Orthanc over DICOMweb (de-identified CT, every label version); a cache cleared nightly |
+| Model version | The approved one, swapped without restart | The latest trained, else the approved one |
 
 ## Interfaces
 
-- `POST /infer/hemorrhage`: takes `file` (uploaded volume) or `image` (datastore ID), plus `params` (JSON) and `output` (`image`, `json`, `dicom_seg` or multipart by default). Returns a label map: 0 background, 1–5 hemorrhage subtypes.
-- `POST /train/hemorrhage` (research server only).
-- Model handoff: versioned bundles in the registry, with metrics, dataset version and approval status.
+- `POST /infer/hemorrhage_approved?output=image`, multipart field `file` (the AI worker's NIfTI volume). Returns a mask on the same grid, with the model version in its NIfTI header.
+- `POST /infer/hemorrhage_dev`, `POST /activelearning/{strategy}`, `PUT /datastore/label`, `POST /train/hemorrhage_dev` (research server only).
+- Model handoff: versioned bundles in the registry, with metrics, dataset version and approval status. Only an approved bundle becomes `hemorrhage_approved`.
 
 ## Status
 
-Not started. The interaction diagram the team received runs the app with `trainers = {}`, so training is not available yet.
+Code still in ich-architecture: `deploy/staging/monai` (app `ich`, `monailabel==0.8.8`, CPU in staging), run by the gateway and research projects of `deploy/staging`. The staging PoC ran the data path end to end; the mask is still binary (label `hemorrhage` = 1) until the AI team's bundle arrives.
 
 ## Next steps
 
+- Move the app here.
 - Get the bundle and the label table (classes 1–5) from the AI team.
-- Add a trainer for `hemorrhage`.
-- Check that the returned mask keeps the input grid (no resampling or reorientation).
+- Turn on MONAI Label authentication through Keycloak on the research server before any real data.
