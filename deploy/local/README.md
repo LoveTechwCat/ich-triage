@@ -6,7 +6,7 @@ One Docker Compose file that runs the whole system on a single machine, for deve
 
 ## Status
 
-Not started. Today the closest thing is the "local test on one machine" section of the staging README in ich-architecture.
+Not started. Today the closest thing is the "Local test on one machine" section of [`deploy/staging/README.md`](../staging/README.md).
 
 ## Next steps
 

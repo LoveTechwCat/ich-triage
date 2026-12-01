@@ -23,7 +23,7 @@ The mask must be on the same grid (shape, affine) as the volume sent; otherwise 
 
 ## Status
 
-In staging this runs as the `ai_bridge.py` plugin inside Orthanc (`ich-architecture/deploy/staging/gateway/plugin/`). It posts to MONAI Label `/infer/hemorrhage_approved` (or the mock AI with the same API), writes the model version into the SEG, and stores de-identified copies of the CT and mask on the research Orthanc. The mask is still treated as binary. The target is a separate service with its own job queue.
+In staging this runs as the `ai_bridge.py` plugin inside Orthanc ([`deploy/staging/gateway/plugin/`](../../deploy/staging/gateway/plugin)). It posts to MONAI Label `/infer/hemorrhage_approved` (or the mock AI with the same API), writes the model version into the SEG, and stores de-identified copies of the CT and mask on the research Orthanc. The mask is still treated as binary. The target is a separate service with its own job queue.
 
 ## Next steps
 

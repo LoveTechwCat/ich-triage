@@ -14,7 +14,7 @@ Simulators and data loaders for testing without hospital systems:
 
 ## Status
 
-- NIfTI loader and mock AI: in ich-architecture, `deploy/staging/tools/load_nifti.py` and `mock_ai.py`.
+- NIfTI loader and mock AI: [`deploy/staging/tools/load_nifti.py`](../deploy/staging/tools/load_nifti.py) and [`mock_ai.py`](../deploy/staging/tools/mock_ai.py).
 - HIS simulator, scanner simulator, synthetic CT: not started.
 
 ## Next steps

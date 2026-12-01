@@ -23,7 +23,7 @@ Implemented now:
 | PACS | QIDO-RS `GET {root}/studies?limit=1`, `Accept: application/dicom+json` (no auth, no proxy, 5 s timeout) | Connection check: 200 with a DICOM JSON array, or 204 when the PACS has no studies |
 | Application settings | `QSettings` key `ICHTriage/PacsDicomWebUrl` (default empty) | DICOMweb root, kept between Slicer sessions |
 
-The QIDO-RS behaviour was checked in the dcm4chee-arc-light source at tag `5.35.2`, the PACS version in staging (`QidoRS.java`). In staging the DICOMweb root is `http://<pacs-host>/dcm4chee-arc/aets/DCM4CHEE/rs`, served on port 80 through the OHIF nginx proxy (ich-architecture `deploy/staging/pacs`). The check shows only whether the PACS answered and whether it holds at least one study; it never shows or logs patient data from the answer.
+The QIDO-RS behaviour was checked in the dcm4chee-arc-light source at tag `5.35.2`, the PACS version in staging (`QidoRS.java`). In staging the DICOMweb root is `http://<pacs-host>/dcm4chee-arc/aets/DCM4CHEE/rs`, served on port 80 through the OHIF nginx proxy ([`deploy/staging/pacs`](../../deploy/staging/pacs)). The check shows only whether the PACS answered and whether it holds at least one study; it never shows or logs patient data from the answer.
 
 Planned:
 
@@ -58,9 +58,9 @@ Annotation PCs (research room, VLAN 45) use Slicer with the MONAILabel extension
 1. In Slicer, open **View → Extensions Manager**.
 2. On the **Install Extensions** tab, search for `MONAILabel` (category "Active Learning") and click **Install**.
 3. Click **Restart** when asked. The module appears under **Active Learning → MONAI Label**.
-4. In the MONAI Label module, set the research server address (port 8000 in staging, ich-architecture `deploy/staging/research`).
+4. In the MONAI Label module, set the research server address (port 8000 in staging, [`deploy/staging/research`](../../deploy/staging/research)).
 
-The Extensions Manager builds MONAILabel from the `main` branch of Project-MONAI/MONAILabel for each Slicer release, so its version is not pinned; the team's app pins `monailabel==0.8.8` (ich-architecture `deploy/staging/monai`). In staging the research server has no login yet, so use test data only; the design turns on MONAI Label authentication through Keycloak before any real data.
+The Extensions Manager builds MONAILabel from the `main` branch of Project-MONAI/MONAILabel for each Slicer release, so its version is not pinned; the team's app pins `monailabel==0.8.8` ([`deploy/staging/monai`](../../deploy/staging/monai)). In staging the research server has no login yet, so use test data only; the design turns on MONAI Label authentication through Keycloak before any real data.
 
 ## Run in development
 
