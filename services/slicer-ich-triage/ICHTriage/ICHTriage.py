@@ -38,7 +38,7 @@ class ICHTriage(ScriptedLoadableModule):
         self.parent.contributors = ["LoveTechwCat (ich-triage)"]
         self.parent.helpText = _("""
 Radiologist module of the ICH (intracerebral hemorrhage) AI triage system.
-Lists the newest studies in the PACS and opens one over DICOMweb.
+Lists the newest studies in the PACS, opens one over DICOMweb and loads the AI result, with the mask hidden until asked for.
 See <a href="https://github.com/LoveTechwCat/ich-triage/tree/main/services/slicer-ich-triage">the module README</a>.
 """)
         self.parent.acknowledgementText = _("""
@@ -89,6 +89,10 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.ui.refreshStudiesButton.connect("clicked(bool)", self.onRefreshStudies)
         self.ui.openStudyButton.connect("clicked(bool)", self.onOpenStudy)
         table.connect("cellDoubleClicked(int,int)", lambda row, column: self.onOpenStudy())
+
+        self.aiResult = None
+        self.askedOwnRead = False
+        self.ui.showMaskButton.connect("toggled(bool)", self.onShowMask)
 
         # Stretch so the panel content stays at the top.
         self.layout.addStretch(1)
@@ -182,8 +186,43 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             self._setStudyStatus(_("Could not open the study: {error}").format(error=error), ok=False)
         else:
             self._setStudyStatus(timing.summary())
+            self.loadAiResult(study.study_uid)
         finally:
             self.ui.openStudyButton.enabled = True
+
+    def _setAiStatus(self, text: str, ok: bool = True) -> None:
+        self.ui.aiStatusLabel.setStyleSheet("" if ok else "color: #cf222e;")
+        self.ui.aiStatusLabel.text = text
+
+    def loadAiResult(self, studyUid: str) -> None:
+        self.aiResult = None
+        self.askedOwnRead = False
+        self.ui.showMaskButton.blockSignals(True)
+        self.ui.showMaskButton.checked = False
+        self.ui.showMaskButton.blockSignals(False)
+        self.ui.showMaskButton.enabled = False
+        self._setAiStatus(_("Looking for the AI result ..."))
+        slicer.app.processEvents()
+        try:
+            with slicer.util.WaitCursor():
+                self.aiResult = self.logic.loadAiResult(studyUid)
+        except (dicomweb.DicomWebError, dicomweb.UrlError, contract.ContractError, RuntimeError, OSError) as error:
+            # Never looks like a negative study.
+            self._setAiStatus(_("No AI result: {error}").format(error=error), ok=False)
+            return
+        self._setAiStatus(self.aiResult.summary(), ok=self.aiResult.report is not None)
+        self.ui.showMaskButton.enabled = self.aiResult.segmentation is not None
+
+    def onShowMask(self, show: bool) -> None:
+        if not self.aiResult or not self.aiResult.segmentation:
+            return
+        if show and not self.askedOwnRead:
+            # FR6: ask before the first look, to limit automation bias. The answer goes to the log only.
+            readFirst = slicer.util.confirmYesNoDisplay(_("Have you read the study yourself before looking at the AI mask?"))
+            logging.info("ICH Triage: AI mask shown, read the study first: %s", "yes" if readFirst else "no")
+            self.askedOwnRead = True
+        self.aiResult.segmentation.GetDisplayNode().SetVisibility(show)
+        self.ui.showMaskButton.text = _("Hide AI mask") if show else _("Show AI mask")
 
 
 #
@@ -251,6 +290,54 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
         logging.info("ICH Triage: %s", timing.summary())
         return timing
 
+    def loadAiResult(self, studyUid: str, pacsUrl: str | None = None) -> "AiResult":
+        """Download the AI SR and SEG of the open study. The SEG is loaded hidden; the SR is only read."""
+        import pydicom
+        from DICOMLib import DICOMUtils
+
+        url = pacsUrl or self.pacsUrl()
+        found = contract.find_ai_series(dicomweb.search_series(url, studyUid, timeout=self.CONNECTION_TIMEOUT_SECONDS))
+        if found.sr is None:
+            return AiResult()
+        for series in (found.sr, found.seg):
+            if series is not None:
+                imported = DICOMUtils.importFromDICOMWeb(dicomWebEndpoint=url, studyInstanceUID=studyUid, seriesInstanceUID=series.series_uid)
+                if series.series_uid not in (imported or []):
+                    raise RuntimeError(_("the AI result could not be downloaded from the PACS"))
+        files = slicer.dicomDatabase.filesForSeries(found.sr.series_uid)
+        report = contract.parse_ai_report(pydicom.dcmread(files[0]))
+        if found.seg is None:
+            return AiResult(report)
+
+        nodeIds = DICOMUtils.loadSeriesByUID([found.seg.series_uid])
+        nodes = [slicer.mrmlScene.GetNodeByID(i) for i in nodeIds]
+        segmentations = [n for n in nodes if n and n.IsA("vtkMRMLSegmentationNode")]
+        if not segmentations:
+            raise RuntimeError(_("the AI SEG was downloaded but Slicer could not load it"))
+        node = segmentations[0]
+        node.CreateDefaultDisplayNodes()
+        node.GetDisplayNode().SetVisibility(False)
+        segmentation = node.GetSegmentation()
+        names = [segmentation.GetNthSegment(i).GetName() for i in range(segmentation.GetNumberOfSegments())]
+        return AiResult(report, node, [n for n in names if n not in contract.SEGMENT_CODES])
+
+
+class AiResult:
+    def __init__(self, report=None, segmentation=None, unknownSegments=()) -> None:
+        self.report = report
+        self.segmentation = segmentation
+        self.unknownSegments = list(unknownSegments)
+
+    def summary(self) -> str:
+        if self.report is None:
+            return _("No AI result yet.")
+        text = self.report.summary()
+        if self.report.suspected and self.segmentation is None:
+            text += " " + _("The AI mask is missing from the PACS.")
+        if self.unknownSegments:
+            text += " " + _("Unknown segments: {names}.").format(names=", ".join(self.unknownSegments))
+        return text
+
 
 class OpenTiming:
     def __init__(self, search: float, download: float, load: float, images: int | None) -> None:
@@ -284,6 +371,13 @@ _SAMPLE_STUDY = {
     "00100010": {"vr": "PN", "Value": [{"Alphabetic": "Test^Synthetic"}]},
 }
 
+_SAMPLE_CT_SERIES = {
+    "0020000E": {"vr": "UI", "Value": ["2.25.302185427946154236426412360839553409766"]},
+    "00080060": {"vr": "CS", "Value": ["CT"]},
+    "00080070": {"vr": "LO", "Value": ["dataset import"]},
+    "00201209": {"vr": "IS", "Value": [33]},
+}
+
 
 class _FakePacsHandler(http.server.BaseHTTPRequestHandler):
     # Set per test: True answers 200 with one study, False answers 204 No Content.
@@ -297,7 +391,8 @@ class _FakePacsHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        body = json.dumps([_SAMPLE_STUDY]).encode("utf-8")
+        payload = [_SAMPLE_CT_SERIES] if "/series" in self.path else [_SAMPLE_STUDY]
+        body = json.dumps(payload).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", dicomweb.DICOM_JSON)
         self.send_header("Content-Length", str(len(body)))
@@ -343,6 +438,7 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_SearchStudies,
             self.test_WidgetListsStudies,
             self.test_WidgetOpenNeedsASelection,
+            self.test_WidgetStudyWithoutAiResult,
         ):
             self.setUp()
             try:
@@ -453,3 +549,17 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
         widget.ui.studiesTable.setRowCount(0)
         widget.ui.openStudyButton.click()
         self.assertEqual(widget.ui.studyStatusLabel.text, "Select a study first.")
+
+    def test_WidgetStudyWithoutAiResult(self):
+        self.delayDisplay("A study without AI result says so and keeps the mask button off")
+        server, url = self._startFakePacs(hasStudies=True)
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        try:
+            widget.ui.pacsUrlLineEdit.text = url
+            widget.onPacsUrlEdited()
+            widget.loadAiResult(_SAMPLE_STUDY["0020000D"]["Value"][0])
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(widget.ui.aiStatusLabel.text, "No AI result yet.")
+        self.assertFalse(widget.ui.showMaskButton.enabled)

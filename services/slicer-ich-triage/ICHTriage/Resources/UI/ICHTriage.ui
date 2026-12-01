@@ -119,6 +119,41 @@
      </layout>
     </widget>
    </item>
+   <item>
+    <widget class="ctkCollapsibleButton" name="aiCollapsibleButton">
+     <property name="text">
+      <string>AI result</string>
+     </property>
+     <layout class="QVBoxLayout" name="aiLayout">
+      <item>
+       <widget class="QLabel" name="aiStatusLabel">
+        <property name="text">
+         <string>No study open.</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPushButton" name="showMaskButton">
+        <property name="toolTip">
+         <string>Show or hide the AI hemorrhage mask. It stays hidden until you ask for it.</string>
+        </property>
+        <property name="text">
+         <string>Show AI mask</string>
+        </property>
+        <property name="checkable">
+         <bool>true</bool>
+        </property>
+        <property name="enabled">
+         <bool>false</bool>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
   </layout>
  </widget>
  <customwidgets>

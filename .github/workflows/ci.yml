@@ -25,7 +25,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install "pytest>=8,<9"
+      # highdicom builds the synthetic AI SEG and SR of the contract tests; the module itself needs no package.
+      - run: python -m pip install "pytest>=8,<9" -r tests/requirements.txt
       - run: python -m pytest
 
   tools:
