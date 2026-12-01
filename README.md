@@ -15,7 +15,7 @@ This repo holds code, deployment configs and runnable PoCs. The design (architec
 | [`services/slicer-ich-triage`](services/slicer-ich-triage) | 3D Slicer module "ICH Triage" for radiologists | Clinical viewer | Skeleton: PACS DICOMweb setting and connection check |
 | [`deploy/staging`](deploy/staging) | Five-server Docker Compose staging | All layers | Runs the whole path on test data; no HA, Keycloak, cloud backup or GPU |
 | [`deploy/local`](deploy/local) | One-machine dev stack | Dev | Not started |
-| [`tools`](tools) | Simulators and data loaders (HIS, scanner, synthetic CT, mock AI) | Test support | Data loader and mock AI in `deploy/staging/tools`; the rest not started |
+| [`tools`](tools) | CT-ICH preparation, data loader, mock AI, simulators | Test support | CT-ICH preparation here; loader and mock AI in `deploy/staging/tools`; simulators not started |
 
 ## Design references
 
@@ -29,7 +29,7 @@ This repo holds code, deployment configs and runnable PoCs. The design (architec
 
 ## CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the pytest suite of [`services/slicer-ich-triage`](services/slicer-ich-triage) on every push and pull request. 3D Slicer is not installed in CI, so the Slicer self-test runs only on a developer machine. Other components add their tests to CI as they get code.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the pytest suites of [`services/slicer-ich-triage`](services/slicer-ich-triage) and [`tools`](tools) on every push and pull request. 3D Slicer is not installed in CI, so the Slicer self-test runs only on a developer machine. Other components add their tests to CI as they get code.
 
 ## Not set up yet
 

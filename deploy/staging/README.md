@@ -86,6 +86,16 @@ docker build -t medical-ai-staging-tools tools
 docker run --rm -v /path/to/ct_scans:/ct:ro medical-ai-staging-tools --host <PACS_HOST> /ct/049.nii /ct/066.nii
 ```
 
+For CT-ICH, unpack and check the zip with [`tools/ctich_prepare.py`](../../tools/ctich_prepare.py) first, then load
+only the clinical set of [`tools/ctich_split.csv`](../../tools/ctich_split.csv). `--interval` makes the studies arrive
+one by one, as from a scanner:
+
+```bash
+python ../../tools/ctich_prepare.py extract --zip CT-ICH-PhysioNet.zip --out /data
+CASES=$(python ../../tools/ctich_prepare.py list --data /data/CT-ICH-PhysioNet --set clinical | xargs -n1 basename | sed 's|^|/ct/|')
+docker run --rm -v /data/CT-ICH-PhysioNet/ct_scans:/ct:ro medical-ai-staging-tools --host <PACS_HOST> --interval 60 $CASES
+```
+
 Viewer: `http://<PACS_HOST>/`. Archive UI: `http://<PACS_HOST>/dcm4chee-arc/ui2`.
 
 ## AI bridge (gateway plugin)
