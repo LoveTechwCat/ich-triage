@@ -5,7 +5,7 @@ set(MODULE_NAME ICHTriage)
 set(MODULE_PYTHON_SCRIPTS
   ${MODULE_NAME}.py
   ${MODULE_NAME}Lib/__init__.py
-  ${MODULE_NAME}Lib/monai_label.py
+  ${MODULE_NAME}Lib/dicomweb.py
   )
 
 set(MODULE_PYTHON_RESOURCES
