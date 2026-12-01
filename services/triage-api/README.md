@@ -6,7 +6,7 @@ Serves the radiologist's worklist with AI state: the PACS study list merged with
 
 ## Architecture block
 
-AI results database and priority flag, used by the clinical viewer (3D Slicer with the ICH Triage module). Design: [Flow 2](https://jikei25.github.io/ich-architecture/index.html#flow-triage), viewer requirements in D10 ([decisions.html](https://github.com/jikei25/ich-architecture/blob/docs/slicer-monai-architecture/decisions.html) on the `docs/slicer-monai-architecture` branch, [PR #11](https://github.com/jikei25/ich-architecture/pull/11), not merged yet).
+AI results database and priority flag, used by the clinical viewer (3D Slicer with the ICH Triage module). Design: [Flow 2](https://jikei25.github.io/ich-architecture/index.html#flow-triage), [viewer requirements (D10)](https://jikei25.github.io/ich-architecture/decisions.html#d10), [what the Slicer module needs](https://jikei25.github.io/ich-architecture/slicer.html#module).
 
 ## Interfaces
 

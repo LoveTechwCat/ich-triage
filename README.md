@@ -10,9 +10,9 @@ This repo holds code, deployment configs and runnable PoCs. The design (architec
 |---|---|---|---|
 | [`services/gateway`](services/gateway) | Orthanc gateway between the PACS and the AI side | AI inference (VLAN 30) | Code still in ich-architecture |
 | [`services/ai-worker`](services/ai-worker) | AI worker: jobs, DICOM to NIfTI, MONAI call, SEG/SR, priority flag | AI inference (VLAN 30) | Runs as an Orthanc plugin in staging |
-| [`services/monai-app`](services/monai-app) | MONAI Label app with the `hemorrhage` model | AI inference + research | Not started |
+| [`services/monai-app`](services/monai-app) | MONAI Label app: `hemorrhage_approved` (inference) and `hemorrhage_dev` (research) | AI inference + research | Code still in ich-architecture |
 | [`services/triage-api`](services/triage-api) | AI results service: study list, review, live events | AI results / priority | Not started, API to be designed |
-| [`services/slicer-ich-triage`](services/slicer-ich-triage) | 3D Slicer module "ICH Triage" for radiologists | Clinical viewer | Skeleton: settings and MONAI Label connection check |
+| [`services/slicer-ich-triage`](services/slicer-ich-triage) | 3D Slicer module "ICH Triage" for radiologists | Clinical viewer | Skeleton: PACS DICOMweb setting and connection check |
 | [`deploy/staging`](deploy/staging) | Four-server Docker Compose staging | All layers | Code still in ich-architecture |
 | [`deploy/local`](deploy/local) | One-machine dev stack | Dev | Not started |
 | [`tools`](tools) | Simulators and data loaders (HIS, scanner, synthetic CT, mock AI) | Test support | Data loader and mock AI in ich-architecture staging; the rest not started |
@@ -20,16 +20,14 @@ This repo holds code, deployment configs and runnable PoCs. The design (architec
 ## Design references
 
 - Architecture, scenario 1: <https://jikei25.github.io/ich-architecture/index.html>
-- D10 (viewer: 3D Slicer) and D11 (AI blocks: MONAI): [decisions.html](https://github.com/jikei25/ich-architecture/blob/docs/slicer-monai-architecture/decisions.html) on the `docs/slicer-monai-architecture` branch ([PR #11](https://github.com/jikei25/ich-architecture/pull/11), not merged yet)
-- 3D Slicer + MONAI assessment and proposal: [slicer.html](https://github.com/jikei25/ich-architecture/blob/docs/slicer-monai-architecture/slicer.html) on the same branch
-
-Switch these links to the published site once PR #11 is merged.
+- Decisions, including D10 (viewer: 3D Slicer), D11 (AI blocks: MONAI) and D12 (research server at the HCMUT lab): <https://jikei25.github.io/ich-architecture/decisions.html>
+- 3D Slicer + MONAI: <https://jikei25.github.io/ich-architecture/slicer.html>
 
 ## Code still in ich-architecture
 
 These parts will move here later. Until then, change them in ich-architecture:
 
-- `deploy/staging/`: staging compose for PACS, gateway, database and storage, the gateway plugins `ai_bridge.py` and `nifti_bridge.py`, and the tools `load_nifti.py` and `mock_ai.py`.
+- `deploy/staging/`: staging compose for PACS, gateway, database, storage and the research zone, the gateway plugins `ai_bridge.py` and `nifti_bridge.py`, the MONAI Label app `monai/`, and the tools `load_nifti.py` and `mock_ai.py`.
 
 ## CI
 
