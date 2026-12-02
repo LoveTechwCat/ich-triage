@@ -99,6 +99,12 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.heartbeat = triageapi.Heartbeat()
         self.triageError = ""
         self.openStudyUid = None
+        self.stream = None
+        self.wasPaused = None
+        # The event stream fills a queue in its own thread; this timer reads it on the main thread.
+        self.timer = qt.QTimer()
+        self.timer.setInterval(1000)
+        self.timer.connect("timeout()", self.onTick)
         self.ui.refreshStudiesButton.connect("clicked(bool)", self.onRefreshStudies)
         self.ui.openStudyButton.connect("clicked(bool)", self.onOpenStudy)
         table.connect("cellDoubleClicked(int,int)", lambda row, column: self.onOpenStudy())
@@ -111,9 +117,58 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
 
         # Stretch so the panel content stays at the top.
         self.layout.addStretch(1)
+        self.startEvents()
 
     def cleanup(self) -> None:
-        pass
+        self.stopEvents()
+
+    def startEvents(self) -> None:
+        self.stopEvents()
+        if self.logic.triageUrl():
+            self.stream = triageapi.EventStream(self.logic.triageUrl()).start()
+            self.timer.start()
+
+    def stopEvents(self) -> None:
+        self.timer.stop()
+        if self.stream:
+            self.stream.stop()
+            self.stream = None
+
+    def onTick(self) -> None:
+        """Apply what the event stream brought: heartbeats, new results (late mask), a drop."""
+        changed, unknownStudy = False, False
+        for _ in range(100):
+            try:
+                event, data = self.stream.events.get_nowait() if self.stream else (None, None)
+            except Exception:  # queue.Empty
+                break
+            if event is None:
+                break
+            if event == "heartbeat":
+                self.heartbeat.beat(data)
+                self.triageError = ""
+            elif event in ("result", "state"):
+                try:
+                    result = triageapi.parse_result(data)
+                except triageapi.TriageApiError as error:
+                    logging.warning("ICH Triage: %s", error)
+                    continue
+                self.results[result.study_uid] = result
+                changed = True
+                unknownStudy = unknownStudy or result.study_uid not in {s.study_uid for s in self.studies}
+                if result.study_uid == self.openStudyUid and result.state == "DONE" and not (self.aiResult and self.aiResult.report):
+                    # Late mask: the result came after the study was opened.
+                    self.loadAiResult(self.openStudyUid)
+        paused = self.aiPaused()
+        if unknownStudy and self.logic.pacsUrl():
+            try:
+                self.studies = self.logic.searchStudies()
+            except (dicomweb.DicomWebError, dicomweb.UrlError) as error:
+                logging.warning("ICH Triage: study search after a new AI result failed: %s", error)
+        if changed or paused != self.wasPaused:
+            self.wasPaused = paused
+            self.renderWorklist()
+            self.showReview()
 
     def _showStatus(self, text: str, ok: bool) -> None:
         color = "#1a7f37" if ok else "#cf222e"
@@ -137,11 +192,15 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         return True
 
     def onTriageUrlEdited(self) -> bool:
+        before = self.logic.triageUrl()
         try:
             self.ui.triageUrlLineEdit.text = self.logic.setTriageUrl(self.ui.triageUrlLineEdit.text)
         except dicomweb.UrlError as error:
             self._setAiService(str(error), ok=False)
             return False
+        if self.logic.triageUrl() != before:
+            self.heartbeat = triageapi.Heartbeat()
+            self.startEvents()
         return True
 
     def onCheckConnection(self) -> None:
@@ -572,6 +631,7 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_WidgetOpenNeedsASelection,
             self.test_WidgetStudyWithoutAiResult,
             self.test_WorklistWithTriageApi,
+            self.test_EventsUpdateTheWorklist,
         ):
             self.setUp()
             try:
@@ -745,6 +805,48 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.assertEqual(widget.ui.aiServiceLabel.text, "AI paused: studies are read in normal order.")
         finally:
             widget.openStudyUid = None
+            widget.ui.triageUrlLineEdit.text = ""
+            widget.onTriageUrlEdited()
+            for server in (pacs, triage):
+                server.shutdown()
+                server.server_close()
+
+    def _tickUntil(self, widget, condition, seconds=5.0):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            widget.onTick()
+            if condition():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_EventsUpdateTheWorklist(self):
+        self.delayDisplay("A result arriving later updates the list; no heartbeat means AI paused")
+        triage, root = self._startFakeTriageApi()
+        if triage is None:
+            self.delayDisplay("tools/fake_triage_api.py not found, skipped")
+            return
+        pacs, url = self._startFakePacs(hasStudies=True)
+        uid = _SAMPLE_STUDY["0020000D"]["Value"][0]
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        try:
+            widget.ui.pacsUrlLineEdit.text = url
+            widget.ui.triageUrlLineEdit.text = root + "/api/v1"
+            widget.ui.refreshStudiesButton.click()
+            widget.timer.stop()  # the test drives onTick itself
+            self.assertEqual(widget.ui.studiesTable.item(0, 0).text(), "AI not run yet")
+
+            self._post(root + "/fake/studies", {"studyInstanceUid": uid, "state": "RUNNING"})
+            self.assertTrue(self._tickUntil(widget, lambda: widget.ui.studiesTable.item(0, 0).text() == "AI running"))
+            self._post(root + "/fake/studies", {"studyInstanceUid": uid, "state": "DONE", "finding": "NEGATIVE"})
+            self.assertTrue(self._tickUntil(widget, lambda: widget.ui.studiesTable.item(0, 0).text() == "No hemorrhage found"))
+
+            widget.heartbeat.timeout = 1.0
+            self._post(root + "/fake/pause", {})
+            self.assertTrue(self._tickUntil(widget, lambda: widget.ui.aiServiceLabel.text.startswith("AI paused")))
+            self._post(root + "/fake/resume", {})
+            self.assertTrue(self._tickUntil(widget, lambda: widget.ui.aiServiceLabel.text == "AI running."))
+        finally:
             widget.ui.triageUrlLineEdit.text = ""
             widget.onTriageUrlEdited()
             for server in (pacs, triage):

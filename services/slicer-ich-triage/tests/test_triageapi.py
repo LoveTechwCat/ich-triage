@@ -146,3 +146,15 @@ def test_ai_text_when_paused_never_looks_negative():
     assert api.ai_text(_result("a", state="FAILED"), paused=False) == "No AI result"
     assert api.ai_text(_result("a", state="SKIPPED"), paused=False) == "Not analysable"
     assert api.ai_text(_result("a", finding="NEGATIVE"), paused=True) == "No hemorrhage found"
+
+
+def test_event_stream_stops_at_once(server):
+    import time
+
+    _, url = server
+    stream = api.EventStream(url).start()
+    assert stream.events.get(timeout=5)[0] == "heartbeat"
+    start = time.monotonic()
+    stream.stop()
+    stream._thread.join(5)
+    assert not stream._thread.is_alive() and time.monotonic() - start < 2

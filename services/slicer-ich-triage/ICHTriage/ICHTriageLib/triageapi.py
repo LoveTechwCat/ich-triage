@@ -186,7 +186,7 @@ class EventStream:
         self.read_timeout = read_timeout
         self.events: queue.Queue = queue.Queue()
         self._stop = threading.Event()
-        self._response = None
+        self._sock = None
         self._thread = threading.Thread(target=self._run, name="ich-triage-events", daemon=True)
 
     def start(self) -> "EventStream":
@@ -195,10 +195,11 @@ class EventStream:
 
     def stop(self) -> None:
         self._stop.set()
-        response = self._response
-        if response is not None:
+        # response.close() would wait for the reading thread (up to read_timeout); shutting the socket wakes it now.
+        sock = self._sock
+        if sock is not None:
             try:
-                response.close()
+                sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
 
@@ -208,7 +209,7 @@ class EventStream:
             try:
                 request = urllib.request.Request(self.url, headers={"Accept": "text/event-stream"})
                 with opener.open(request, timeout=self.read_timeout) as response:
-                    self._response = response
+                    self._sock = getattr(getattr(response.fp, "raw", None), "_sock", None)
                     for event in read_events(response):
                         if self._stop.is_set():
                             return
@@ -217,7 +218,7 @@ class EventStream:
             except (urllib.error.URLError, OSError, socket.timeout) as error:
                 message = f"no event from the Triage API: {getattr(error, 'reason', error)}"
             finally:
-                self._response = None
+                self._sock = None
             if self._stop.is_set():
                 return
             self.events.put(("disconnected", message))
