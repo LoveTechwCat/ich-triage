@@ -1,0 +1,12 @@
+# GPU server: docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile monai up -d
+# The image must be built with a CUDA torch wheel (see services/monai-app/Dockerfile, TORCH_INDEX).
+services:
+  monai:
+    build:
+      args:
+        TORCH_INDEX: ${TORCH_INDEX:-https://download.pytorch.org/whl/cu128}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - {driver: nvidia, count: all, capabilities: [gpu]}
