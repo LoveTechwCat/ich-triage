@@ -60,7 +60,7 @@ Annotation PCs (research room, VLAN 45) use Slicer with the MONAILabel extension
 3. Click **Restart** when asked. The module appears under **Active Learning → MONAI Label**.
 4. In the MONAI Label module, set the research server address (port 8000 in staging, [`deploy/staging/research`](../../deploy/staging/research)).
 
-The Extensions Manager builds MONAILabel from the `main` branch of Project-MONAI/MONAILabel for each Slicer release, so its version is not pinned; the team's app pins `monailabel==0.8.8` ([`deploy/staging/monai`](../../deploy/staging/monai)). In staging the research server has no login yet, so use test data only; the design turns on MONAI Label authentication through Keycloak before any real data.
+The Extensions Manager builds MONAILabel from the `main` branch of Project-MONAI/MONAILabel for each Slicer release, so its version is not pinned; the team's app pins `monailabel==0.8.8` ([`services/monai-app`](../monai-app)). In staging the research server has no login yet, so use test data only; the design turns on MONAI Label authentication through Keycloak before any real data.
 
 ## Run in development
 
