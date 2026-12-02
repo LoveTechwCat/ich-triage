@@ -14,10 +14,10 @@ Simulators and data loaders for testing without hospital systems:
 
 ## Status
 
-- NIfTI loader and mock AI: [`deploy/staging/tools/load_nifti.py`](../deploy/staging/tools/load_nifti.py) and [`mock_ai.py`](../deploy/staging/tools/mock_ai.py).
+- NIfTI loader: [`deploy/staging/tools/load_nifti.py`](../deploy/staging/tools/load_nifti.py).
+- Mock AI: [`mock_ai.py`](mock_ai.py), image [`Dockerfile.mock-ai`](Dockerfile.mock-ai), started by the staging gateway project with `AI_PROFILE=mock`. It answers the MONAI Label calls the AI worker makes (`POST /infer/hemorrhage_approved`, `GET /info/`, version `mock-ground-truth`), so `AI_SEGMENT_URL` alone switches between it and MONAI. Its test runs with the AI worker's suite.
 - HIS simulator, scanner simulator, synthetic CT: not started.
 
 ## Next steps
 
 - Move the NIfTI loader and the mock AI here, and write the other tools, as one Python package with a small CLI.
-- Make the mock AI speak the MONAI Label `/infer` interface, so the AI worker can switch between them with one setting.

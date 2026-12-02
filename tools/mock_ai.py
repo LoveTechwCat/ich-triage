@@ -2,6 +2,7 @@
 
 Contract: the MONAI Label infer call, POST /infer/<model>?output=image with multipart field `file` holding a gzip
 NIfTI CT volume; the response is a gzip NIfTI uint8 mask on the same grid, `descrip` "hemorrhage mock-ground-truth".
+GET /info/ lists the model with that version, as the inference server does, so the AI worker reports it as up.
 The volume is matched by a hash of its voxels in RAS orientation, so only a geometrically correct DICOM to NIfTI
 conversion finds its mask (status 422 otherwise).
 
@@ -11,12 +12,16 @@ import argparse
 import email.parser
 import gzip
 import hashlib
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import nibabel as nib
 import numpy as np
 from nibabel import orientations
+
+VERSION = "mock-ground-truth"
+MODEL = "hemorrhage_approved"
 
 
 def fingerprint(image) -> str:
@@ -36,7 +41,7 @@ def mask_on_grid(mask_path: Path, volume):
     transform = orientations.ornt_transform(orientations.axcodes2ornt("RAS"), orientations.io_orientation(volume.affine))
     labels = (np.asanyarray(canonical.as_reoriented(transform).dataobj) > 0).astype(np.uint8)
     mask = nib.Nifti1Image(labels, volume.affine)
-    mask.header["descrip"] = b"hemorrhage mock-ground-truth"
+    mask.header["descrip"] = f"hemorrhage {VERSION}".encode()
     return mask
 
 
@@ -46,6 +51,17 @@ def uploaded_file(content_type: str, body: bytes) -> bytes:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.rstrip("/") != "/info":
+            self.send_error(404)
+            return
+        payload = json.dumps({"name": "mock-ai", "models": {MODEL: {"version": VERSION}}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_POST(self):
         if not self.path.startswith("/infer/"):
             self.send_error(404)
