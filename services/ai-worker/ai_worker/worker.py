@@ -284,9 +284,13 @@ def fix_frames(fix, ordered):
     index = {ds.SOPInstanceUID: k for k, ds in enumerate(ordered)}
     if not referenced or not referenced <= set(index):
         raise ContractError("the fix SEG does not reference the slices of its CT series")
+    if (fix.Rows, fix.Columns) != (ordered[0].Rows, ordered[0].Columns):
+        raise ContractError(f"the fix SEG is {fix.Rows}x{fix.Columns}, its CT {ordered[0].Rows}x{ordered[0].Columns}")
     uids = sorted(referenced, key=index.get)
+    # Slicer's exporter (dcmqi) leaves out Spatial Locations Preserved; the fix is drawn on its CT's own grid, which
+    # the size check above and the slice references stand for.
     pixels = seg.get_pixels_by_source_instance(source_sop_instance_uids=uids, segment_numbers=numbers,
-                                               combine_segments=False)
+                                               combine_segments=False, ignore_spatial_locations=True)
     frames = np.zeros((len(ordered), ordered[0].Rows, ordered[0].Columns, len(numbers)), np.uint8)
     frames[[index[u] for u in uids]] = pixels > 0
     segments = []

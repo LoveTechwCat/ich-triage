@@ -1,5 +1,8 @@
+import io
+
 import highdicom as hd
 import numpy as np
+import pydicom
 import pytest
 import requests
 from pydicom.sr.codedict import codes
@@ -132,13 +135,17 @@ def test_a_case_not_selected_leaves_nothing_on_research(store, source):
     assert worker.research.instances == {}
 
 
-def radiologist_fix(ct, mask_slices):
-    """A fix SEG as the Slicer module saves it: one MANUAL segment, frames referencing the CT slices."""
+def radiologist_fix(ct, mask_slices, slicer_export=False):
+    """A fix SEG as the Slicer module saves it: one MANUAL segment, frames referencing the CT slices.
+
+    With slicer_export, the source references carry no Spatial Locations Preserved, like the SEG that Slicer's
+    exporter (dcmqi) writes.
+    """
     ordered, _, _ = sort_slices(ct)
     frames = np.zeros((len(ordered), ordered[0].Rows, ordered[0].Columns), np.uint8)
     for k in mask_slices:
         frames[k, 2:6, 3:9] = 1
-    return hd.seg.Segmentation(
+    seg = hd.seg.Segmentation(
         source_images=ordered, pixel_array=frames, segmentation_type=hd.seg.SegmentationTypeValues.BINARY,
         segment_descriptions=[hd.seg.SegmentDescription(
             segment_number=1, segment_label="Hemorrhage",
@@ -149,13 +156,22 @@ def radiologist_fix(ct, mask_slices):
         manufacturer="ich-triage-slicer", manufacturer_model_name="ICH Triage", software_versions="0.1",
         device_serial_number="pc-1", series_description="Radiologist correction",
         content_label="RADIOLOGIST_FIX", content_description="Correction of 1.2.3", content_creator_name="Doe^Jane",
-    ), ordered
+    )
+    if slicer_export:
+        for frame in seg.PerFrameFunctionalGroupsSequence:
+            for derivation in frame.DerivationImageSequence:
+                for item in derivation.SourceImageSequence:
+                    if "SpatialLocationsPreserved" in item:
+                        del item.SpatialLocationsPreserved
+        seg = pydicom.dcmread(io.BytesIO(to_bytes(seg)))
+    return seg, ordered
 
 
-def test_a_radiologist_fix_reaches_research_unreviewed_and_lined_up_with_its_ct(store, source):
+@pytest.mark.parametrize("slicer_export", [False, True], ids=["highdicom", "slicer-dcmqi"])
+def test_a_radiologist_fix_reaches_research_unreviewed_and_lined_up_with_its_ct(store, source, slicer_export):
     worker, intake = setup(store, source, research_select="none")
     assert run(worker, store)["research"] == "not selected"
-    fix, ordered = radiologist_fix(source[1], mask_slices=(3, 7))
+    fix, ordered = radiologist_fix(source[1], mask_slices=(3, 7), slicer_export=slicer_export)
     worker.orthanc.add(fix)
     worker.orthanc.change("StableSeries", "s" + fix.SeriesInstanceUID)
     intake.poll()
