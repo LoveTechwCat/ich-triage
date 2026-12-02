@@ -148,7 +148,7 @@ The module has no parameter node: its settings are application-wide (`QSettings`
 
 ## Status
 
-Viewer PoC steps 1 to 6 are written. pytest checks the DICOMweb client (search, STOW-RS), the contract (AI SR and SEG built with highdicom, the fix attributes) and the Triage API client against the fake service; the Slicer self-test covers the panel against a fake PACS and the fake Triage API. Steps 1, 2 and 5 and the late mask were run against dcm4chee and the gateway with the mock AI in a local staging stack (see PRs #2 and #3), with the AI SR written by a stand-in script until the gateway writes it. The real Triage API does not exist yet, and the extension has not been built with CMake.
+Viewer PoC steps 1 to 6 are written. pytest checks the DICOMweb client (search, STOW-RS), the contract (AI SR and SEG built with highdicom, the fix attributes) and the Triage API client against the fake service; the Slicer self-test covers the panel against a fake PACS and the fake Triage API. Steps 1, 2 and 5 and the late mask were run against dcm4chee and the gateway with the mock AI in a local staging stack (see LoveTechwCat/ich-triage#2 and #4), with the AI SR written by a stand-in script until the gateway writes it. The real Triage API does not exist yet, and the extension has not been built with CMake.
 
 ## Next steps
 
