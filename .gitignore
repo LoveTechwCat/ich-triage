@@ -38,3 +38,6 @@ Thumbs.db
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Slicer DICOM database files written next to a test run
+ctkDICOM*.sql
