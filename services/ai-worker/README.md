@@ -2,30 +2,102 @@
 
 ## Purpose
 
-Turns a stable CT series into AI results. For each job it reads the series from the gateway, converts it to one NIfTI volume, asks the MONAI Label server for a mask, and turns the mask into a DICOM SEG (one segment per hemorrhage subtype), an SR with the volume of each subtype, and a priority flag.
+Turns each CT series the PACS exports into AI results, and sends radiologist fixes on to research. For each job it reads the series from the gateway Orthanc, checks it, converts it to one NIfTI volume, asks the inference server for a mask, and sends a DICOM SEG and an SR back to the PACS. It writes every job's state to PostgreSQL, where the [Triage API](../triage-api) reads it.
 
 ## Architecture block
 
-AI inference layer, VLAN 30 (the "task orchestrator" in the report). Holds no PACS credentials. Design: [Flow 2](https://jikei25.github.io/ich-architecture/index.html#flow-triage), [D11](https://jikei25.github.io/ich-architecture/decisions.html#d11), [the call to MONAI Label](https://jikei25.github.io/ich-architecture/slicer.html#servers).
+AI inference layer, VLAN 30 (the "task orchestrator" in the report). Holds no PACS credentials: it reaches the PACS only through the gateway's C-STORE to AE `AI_RESULTS`. Design: [Flow 2](https://jikei25.github.io/ich-architecture/index.html#flow-triage), [D11](https://jikei25.github.io/ich-architecture/decisions.html#d11), [the call to MONAI Label](https://jikei25.github.io/ich-architecture/slicer.html#servers). Contract with the Clinical side: implementation plan, section 2; work items A2–A4 and A7–A9.
 
 ## Interfaces
 
 | Direction | Protocol | Content |
 |---|---|---|
-| In from gateway | Stable-series event, WADO-RS | CT series |
-| Out to MONAI | `POST /infer/hemorrhage_approved?output=image`, multipart `file=series.nii.gz` | NIfTI volume (int16 HU, RAS affine) |
-| In from MONAI | HTTP response | Mask on the same grid, labels 0–5, model version in the NIfTI header |
-| Out to gateway | STOW-RS | DICOM SEG + SR |
-| Out to HIS/RIS | HL7 ORU or FHIR | Priority flag |
-| Out to results DB | PostgreSQL | Result metadata: model version, preprocessing hash, run time, status |
+| In from gateway | Orthanc REST: `/changes`, `/series`, `/instances/{id}/file` | New and stable series; the CT slices |
+| Out to inference | `POST {AI_SEGMENT_URL}?output=image`, multipart `file=volume.nii.gz`; `GET /info/` | NIfTI volume (int16 HU, RAS affine); model version for the health report |
+| In from inference | HTTP response | Mask on the same grid, values from the label table, `descrip` "hemorrhage <version>" |
+| Out to PACS, via gateway | Orthanc REST `POST /instances`, then `/modalities/pacs/store` (C-STORE to `AI_RESULTS`) | AI SEG (series 900) then AI SR (series 901) |
+| Out to research | Orthanc REST on the research Orthanc | De-identified CT, AI draft (`draft`), radiologist fix (`unreviewed`, role `radiologist`) |
+| Out to Triage API | PostgreSQL database `ai`, `NOTIFY ai_events` | Job state, result, timings; worker heartbeat with inference status |
 
-The mask must be on the same grid (shape, affine) as the volume sent; otherwise the job fails and the study shows "no AI result".
+### Results (plan 2.3)
+
+- Every finished job sends one SR; a SEG is sent only when the mask has at least one voxel, because a SEG cannot have zero segments. The SEG goes first, so the SR never points to a missing SEG.
+- SEG: one BINARY, AUTOMATIC segment per label present, numbered 1..N in label table order; Segment Label from the table; Manufacturer `medical-ai`, model `ich-segmentation`, Software Versions = model version, description `AI hemorrhage <version>`.
+- SR (Comprehensive SR, TID 1500): one group per SEG segment with Tracking Identifier = Segment Label and its volume in `ml`; group `All hemorrhage` with the total and `ICH suspected` Yes/No (Yes when total ≥ `ICH_POSITIVE_MIN_ML`). The SR is read back by the Slicer module's `parse_ai_report` without change.
+- UIDs come from the CT series UID, `ich-segmentation`, the model version and the object, so a rerun with the same model replaces the result.
+- Label table (`AI_LABEL_TABLE`): `binary` (1 = Hemorrhage) until the AI team delivers theirs; `subtypes` is the CT-ICH placeholder (1 IVH, 2 IPH, 3 SAH, 4 EDH, 5 SDH). Every subtype segment uses the SNOMED type Hemorrhage; the viewer matches by label. A mask value outside the table fails the job.
+
+### Jobs (A3)
+
+One row per series in table `jobs`, keyed by Series Instance UID, so the same series twice gives one row. The worker follows Orthanc's change log, which lives in Orthanc's PostgreSQL index, so nothing that arrived while the worker was down is missed:
+
+- `NewSeries`: a CT series gets an AI job (QUEUED); a SEG from `ich-triage-slicer` gets a FIX job; any other modality is recorded as SKIPPED; the worker's own SEG and SR are ignored.
+- `StableSeries` (no new instance for 10 s) makes the job ready. Orthanc forgets unstable series when it restarts, so a sweep makes ready any job without a new instance for `SWEEP_AFTER_SECONDS`.
+- A job is claimed with a lease (`JOB_LEASE_SECONDS`). If the worker or Orthanc stops mid-job, the lease runs out and the job runs again; only the holder of the current lease can finish it, and the fixed UIDs make a repeated delivery harmless. A failed attempt is retried after 30 s, then 60 s; after `MAX_ATTEMPTS` the job is FAILED. A job whose worker died on every attempt is FAILED too.
+- AI jobs wait while the inference server is down, so a pause never turns studies into failures.
+- A series the PACS sends again (stable again after it ended) runs again.
+
+States: QUEUED, RUNNING, DONE, FAILED, SKIPPED. Only intake runs on one worker at a time (advisory lock); any number of workers can run jobs.
+
+### Research copy (A7) and fix forwarding (A8)
+
+- `RESEARCH_SELECT` (decision 7.5): `all`, `none` (default) or accession numbers. A case not selected leaves nothing on the research Orthanc.
+- Fail closed: the worker refuses to start when `RESEARCH_URL` is set and `DEID_KEY` is empty; a series with burned-in annotation is skipped before anything else.
+- Each slice is de-identified by the gateway (basic profile; Study, Series, SOP Instance and Frame of Reference UIDs and the patient replaced by an HMAC of `DEID_KEY`) before anything is sent. The mask is rebuilt as a SEG on the de-identified slices, so it references them.
+- A radiologist fix is never inferred. It is matched to its CT by the source image references in the fix, rebuilt on the de-identified CT (copied too, whether or not the case was selected), and stored as `unreviewed` with `Role=radiologist`, `Author` = a keyed pseudonym of the reader, and `DraftModel` = the model of the AI result it corrects. If `RESEARCH_URL` is empty the fix job is SKIPPED.
+
+### Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL` | required | `postgresql://ai_worker:...@host:5432/ai` |
+| `ORTHANC_URL`, `ORTHANC_USER`, `ORTHANC_PASSWORD` | `http://orthanc:8042`, `ai` | Gateway REST |
+| `RESULT_MODALITY` | `pacs` | Orthanc modality for AE `AI_RESULTS` |
+| `AI_SEGMENT_URL` | required | `http://monai:8000/infer/hemorrhage_approved` or the mock AI |
+| `AI_TIMEOUT_SECONDS` | 600 | Inference timeout |
+| `AI_LABEL_TABLE` | `binary` | `binary` or `subtypes` |
+| `ICH_POSITIVE_MIN_ML` | 0.1 | POSITIVE threshold (decision 7.2) |
+| `RESEARCH_URL`, `RESEARCH_USER`, `RESEARCH_PASSWORD` | empty | Research Orthanc; empty disables every copy |
+| `DEID_KEY` | empty | Key of the keyed hash; required with `RESEARCH_URL` |
+| `RESEARCH_SELECT` | `none` | Cases copied with their AI draft |
+| `WORKER_THREADS`, `POLL_SECONDS` | 1, 1 | Job threads, idle poll |
+| `SWEEP_AFTER_SECONDS`, `JOB_LEASE_SECONDS`, `MAX_ATTEMPTS` | 180, 900, 3 | Job table timing |
+
+## Timings (A9)
+
+`ai-worker timings [--since <ISO time>]` prints, for each finished AI job and as median and worst: export (study time to first instance on the gateway; only meaningful for the CT-ICH loader, which stamps the load time in UTC), stable wait, queue, conversion, inference, return (mask to SR stored by the PACS) and total (last CT instance on the gateway to SR stored by the PACS). In staging: `docker compose -f deploy/staging/gateway/docker-compose.yml exec ai-worker ai-worker timings`.
+
+## Tests
+
+```bash
+cd services/ai-worker
+python -m pip install ".[test]"
+TEST_DATABASE_URL=postgresql://postgres:test@localhost:5432/test python -m pytest
+```
+
+`TEST_DATABASE_URL` must name a database the tests may wipe; without it the job table, intake and worker tests are skipped. The CT comes from the CT-ICH loader in [`deploy/staging/tools`](../../deploy/staging/tools), so the checks follow its pixel layout; [`tests/fakes.py`](tests/fakes.py) stands in for both Orthancs and the inference server, and `test_mock_ai.py` runs the real mock AI over HTTP.
+
+## Layout
+
+```
+ai_worker/
+  contract.py   values of plan 2.3: series numbers, descriptions, label tables, SR codes
+  nifti.py      series checks (plan 2.2) and DICOM to NIfTI
+  results.py    mask analysis, AI SEG and SR
+  deid.py       keyed-hash UIDs and the Orthanc anonymize request
+  clients.py    gateway and research Orthanc, inference server
+  schema.sql    database ai: jobs, reviews, worker_status, intake_cursor
+  jobs.py       job table: register, ready, claim with lease, finish, notify
+  intake.py     Orthanc change log and sweep
+  worker.py     AI and FIX jobs, research copy, threads
+  timings.py    A9 report
+```
 
 ## Status
 
-In staging this runs as the `ai_bridge.py` plugin inside Orthanc ([`deploy/staging/gateway/plugin/`](../../deploy/staging/gateway/plugin)). It posts to MONAI Label `/infer/hemorrhage_approved` (or the mock AI with the same API), writes the model version into the SEG, and stores de-identified copies of the CT and mask on the research Orthanc. The mask is still treated as binary. The target is a separate service with its own job queue.
+Runs in the staging gateway project. Checked on 2026-12-02 against Orthanc 26.9.1 and PostgreSQL 17 in Docker, with the mock AI, a stub `AI_RESULTS` SCP and a research Orthanc: a positive and a negative case, a store from an unknown AE (refused), Orthanc restarted before the stable event (job made ready by the sweep), a case sent again (same UIDs, result replaced) and a radiologist fix. The Slicer module's SR parser read every SR as intended. Not yet run against dcm4chee or the real model.
 
 ## Next steps
 
-- Build one SEG segment per label 1–5 and the per-subtype volumes in the SR (the AI team supplies the label table).
-- Deduplicate jobs per Study Instance UID when several gateway nodes raise the same event.
+- M5: switch `AI_LABEL_TABLE` to the AI team's label table once it arrives.
+- Priority flag to HIS/RIS (HL7 ORU) is out of scope for now.

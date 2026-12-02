@@ -26,8 +26,8 @@ services:
       retries: 30
     logging: *logging
 
-  # Runs on every "up": creates or updates the Orthanc role and database, and keeps each
-  # database reachable only by its own role.
+  # Runs on every "up": creates or updates the roles and databases of Orthanc (orthanc) and of the AI side
+  # (ai: ai_worker owns it, triage_api reads it), and keeps each database reachable only by its own roles.
   postgresql-setup:
     image: dcm4che/postgres-dcm4chee:17.9-35
     restart: "no"
@@ -39,7 +39,9 @@ services:
       PGDATABASE: pacsdb
       PGPASSWORD: ${PACS_DB_PASSWORD}
       ORTHANC_DB_PASSWORD: ${ORTHANC_DB_PASSWORD:?run generate-env.sh}
-    entrypoint: ["sh", "-c", "psql -v ON_ERROR_STOP=1 -v orthanc_pw=\"$$ORTHANC_DB_PASSWORD\" -f /setup/roles.sql"]
+      AI_WORKER_DB_PASSWORD: ${AI_WORKER_DB_PASSWORD:?run generate-env.sh}
+      TRIAGE_API_DB_PASSWORD: ${TRIAGE_API_DB_PASSWORD:?run generate-env.sh}
+    entrypoint: ["sh", "-c", "psql -v ON_ERROR_STOP=1 -v orthanc_pw=\"$$ORTHANC_DB_PASSWORD\" -v ai_worker_pw=\"$$AI_WORKER_DB_PASSWORD\" -v triage_api_pw=\"$$TRIAGE_API_DB_PASSWORD\" -f /setup/roles.sql"]
     volumes:
       - ./setup:/setup:ro
     logging: *logging

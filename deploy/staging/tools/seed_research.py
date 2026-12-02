@@ -4,9 +4,9 @@ The public dataset is already de-identified, so it enters the label store direct
 gateway (AI drafts) and from MONAI Label (annotator saves). Runs in the MONAI Label image:
 
 docker run --rm --network host -e RESEARCH_USER=gateway -e RESEARCH_PASSWORD \
-  -v "$PWD/tools:/tools:ro" -v "$PWD/gateway/plugin:/plugin:ro" -v /path/to/CT-ICH-PhysioNet:/data:ro \
-  --entrypoint python medical-ai/monai-label:0.8.8 /tools/seed_research.py --orthanc http://<host>:8043 \
-  --dataset /data --exclude 054 070 078
+  -v "$PWD/tools:/tools:ro" -v "$PWD/../../tools:/mock:ro" -v "$PWD/../../services/ai-worker:/ai-worker:ro" \
+  -v /path/to/CT-ICH-PhysioNet:/data:ro --entrypoint python medical-ai/monai-label:0.8.8 /tools/seed_research.py \
+  --orthanc http://<host>:8043 --dataset /data --exclude 054 070 078
 """
 import argparse
 import io
@@ -14,12 +14,31 @@ import os
 import sys
 from pathlib import Path
 
+import highdicom as hd
+import numpy as np
 import requests
+from pydicom.uid import generate_uid
 
-sys.path += ["/tools", "/plugin"]
+sys.path += ["/tools", "/mock", "/ai-worker"]
+from ai_worker.nifti import series_to_nifti  # noqa: E402
+from ai_worker.results import ai_segment  # noqa: E402
 from load_nifti import slices  # noqa: E402
 from mock_ai import mask_on_grid  # noqa: E402
-from nifti_bridge import mask_to_seg, series_to_nifti  # noqa: E402
+
+SOURCE = "CT-ICH ground truth"
+
+
+def label_seg(ordered, mask):
+    """The ground truth as a one-segment SEG, also when it is empty: a negative case is a label too."""
+    frames = (np.asanyarray(mask.dataobj) > 0).transpose(2, 1, 0).astype(np.uint8)
+    key = [ordered[0].SeriesInstanceUID, SOURCE]
+    return hd.seg.Segmentation(
+        source_images=ordered, pixel_array=frames, segmentation_type=hd.seg.SegmentationTypeValues.BINARY,
+        segment_descriptions=[ai_segment(1, "Hemorrhage", "1.0", SOURCE)],
+        series_instance_uid=generate_uid(entropy_srcs=key + ["series"]), series_number=900,
+        sop_instance_uid=generate_uid(entropy_srcs=key + ["instance"]), instance_number=1,
+        manufacturer="PhysioNet", manufacturer_model_name=SOURCE, software_versions="1.0",
+        device_serial_number="dataset", series_description=SOURCE)
 
 
 def upload(session, url, dataset):
@@ -44,8 +63,7 @@ def main():
             continue
         datasets = list(slices(ct, "CTICH"))
         ordered, volume = series_to_nifti(datasets)
-        seg = mask_to_seg(ordered, volume, mask_on_grid(args.dataset / "masks" / ct.name, volume),
-                          "CT-ICH ground truth", "1.0")
+        seg = label_seg(ordered, mask_on_grid(args.dataset / "masks" / ct.name, volume))
         for dataset in datasets:
             upload(session, args.orthanc, dataset)
         series = upload(session, args.orthanc, seg)["ParentSeries"]

@@ -6,11 +6,11 @@ x-logging: &logging
 
 services:
   # Orthanc gateway: index in PostgreSQL (database orthanc), files in SeaweedFS (bucket orthanc).
-  # The image enables each plugin whose configuration section is present.
-  # The local build adds the AI bridge plugin (plugin/ai_bridge.py) to the orthancteam image.
+  # Intake policy (services/gateway/orthanc.json): C-STORE only from the modalities below that allow it, i.e. the
+  # PACS export AE DCM4CHEE, and only uncompressed transfer syntaxes.
   orthanc:
-    build: .
-    image: medical-ai/orthanc-ai:26.9.1
+    build: ../../../services/gateway
+    image: medical-ai/gateway:26.9.1
     restart: unless-stopped
     ports:
       - "${BIND_ADDRESS:-0.0.0.0}:${ORTHANC_DICOM_PORT:-4242}:4242"
@@ -18,13 +18,15 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      ORTHANC__NAME: ich-gateway
-      ORTHANC__DICOM_AET: ORTHANC
-      ORTHANC__STABLE_AGE: "10"
-      ORTHANC__AUTHENTICATION_ENABLED: "true"
       ORTHANC__REGISTERED_USERS: '{"ai": "${ORTHANC_AI_PASSWORD:?run generate-env.sh}"}'
       ORTHANC__DICOM_WEB__ENABLE: "true"
-      ORTHANC__DICOM_MODALITIES: '{"pacs": {"AET": "AI_RESULTS", "Host": "${PACS_HOST:?run generate-env.sh}", "Port": ${AI_RESULTS_PORT:-11113}}}'
+      # "pacs" is where results go (AE AI_RESULTS, port 11113). "dcm4chee" is the only AE allowed to store here;
+      # its port is 11113 too, so that no call from the gateway can ever reach the PACS port 11112.
+      ORTHANC__DICOM_MODALITIES: >-
+        {"pacs": {"AET": "AI_RESULTS", "Host": "${PACS_HOST:?run generate-env.sh}", "Port": ${AI_RESULTS_PORT:-11113},
+                  "AllowEcho": false, "AllowFind": false, "AllowGet": false, "AllowMove": false, "AllowStore": false},
+         "dcm4chee": {"AET": "DCM4CHEE", "Host": "${PACS_HOST}", "Port": ${AI_RESULTS_PORT:-11113},
+                      "AllowEcho": true, "AllowFind": false, "AllowGet": false, "AllowMove": false, "AllowStore": true}}
       ORTHANC__POSTGRESQL__HOST: ${DATABASE_HOST:?run generate-env.sh}
       ORTHANC__POSTGRESQL__PORT: ${DB_PORT:-5432}
       ORTHANC__POSTGRESQL__DATABASE: orthanc
@@ -38,24 +40,54 @@ services:
       ORTHANC__AWS_S3_STORAGE__ACCESS_KEY: ${GATEWAY_S3_ACCESS_KEY:?run generate-env.sh}
       ORTHANC__AWS_S3_STORAGE__SECRET_KEY: ${GATEWAY_S3_SECRET_KEY:?run generate-env.sh}
       ORTHANC__AWS_S3_STORAGE__VIRTUAL_ADDRESSING: "false"
-      ORTHANC__PYTHON_SCRIPT: /plugin/ai_bridge.py
-      AI_SEGMENT_URL: ${AI_SEGMENT_URL:-}
-      RESEARCH_URL: ${RESEARCH_URL:-}
-      RESEARCH_USER: gateway
-      RESEARCH_PASSWORD: ${RESEARCH_GATEWAY_PASSWORD:-}
-      DEID_KEY: ${DEID_KEY:-}
     volumes:
       - ${DATA_ROOT:?run generate-env.sh}/medical-ai-orthanc/db:/var/lib/orthanc/db
     logging: *logging
 
+  # AI worker: job table in database ai, reads series from Orthanc, calls the inference server, sends SEG + SR
+  # to the PACS through Orthanc, copies selected cases and radiologist fixes to the research Orthanc.
+  # It refuses to start when RESEARCH_URL is set and DEID_KEY is empty.
+  ai-worker:
+    build: ../../../services/ai-worker
+    image: medical-ai/ai-worker:0.1
+    restart: unless-stopped
+    depends_on: [orthanc]
+    environment:
+      DATABASE_URL: postgresql://ai_worker:${AI_WORKER_DB_PASSWORD:?run generate-env.sh}@${DATABASE_HOST}:${DB_PORT:-5432}/ai
+      ORTHANC_URL: http://orthanc:8042
+      ORTHANC_USER: ai
+      ORTHANC_PASSWORD: ${ORTHANC_AI_PASSWORD}
+      AI_SEGMENT_URL: ${AI_SEGMENT_URL:?run generate-env.sh}
+      AI_LABEL_TABLE: ${AI_LABEL_TABLE:-binary}
+      ICH_POSITIVE_MIN_ML: ${ICH_POSITIVE_MIN_ML:-0.1}
+      RESEARCH_URL: ${RESEARCH_URL:-}
+      RESEARCH_USER: gateway
+      RESEARCH_PASSWORD: ${RESEARCH_GATEWAY_PASSWORD:-}
+      RESEARCH_SELECT: ${RESEARCH_SELECT:-none}
+      DEID_KEY: ${DEID_KEY:-}
+    logging: *logging
+
   # MONAI Label inference server: only hemorrhage_approved, an empty datastore, the registry read-only.
-  # No published port: only the gateway reaches it, at http://monai:8000.
+  # No published port: only the AI worker reaches it, at http://monai:8000. Not started with the "mock" profile.
   monai:
     build: ../../../services/monai-app
     image: medical-ai/monai-label:0.8.8
     restart: unless-stopped
+    profiles: [monai]
     command: ["--studies", "/studies", "--conf", "models", "hemorrhage_approved", "--host", "0.0.0.0", "--port", "8000"]
     volumes:
       # shortcut: the registry is a directory on this host; on separate servers, sync it from the research bucket.
       - ${DATA_ROOT:?run generate-env.sh}/medical-ai-registry:/registry:ro
+    logging: *logging
+
+  # Mock AI: answers like the inference server with the CT-ICH ground truth. AI_SEGMENT_URL selects it.
+  mock-ai:
+    build:
+      context: ../../../tools
+      dockerfile: Dockerfile.mock-ai
+    image: medical-ai/mock-ai:0.1
+    restart: unless-stopped
+    profiles: [mock]
+    volumes:
+      - ${CTICH_DATA_DIR:-/nonexistent}:/data:ro
     logging: *logging
