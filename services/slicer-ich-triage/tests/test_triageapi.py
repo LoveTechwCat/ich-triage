@@ -158,3 +158,9 @@ def test_event_stream_stops_at_once(server):
     stream.stop()
     stream._thread.join(5)
     assert not stream._thread.is_alive() and time.monotonic() - start < 2
+
+
+def test_ai_text_leaves_out_a_volume_it_does_not_have():
+    assert api.ai_text(_result("a", finding="POSITIVE"), paused=False) == "Hemorrhage suspected"
+    with_parts = api.StudyResult("a", "DONE", finding="POSITIVE", volumes_ml={"IPH": 2.0, "SDH": 1.5})
+    assert api.ai_text(with_parts, paused=False) == "Hemorrhage suspected, 3.5 mL"

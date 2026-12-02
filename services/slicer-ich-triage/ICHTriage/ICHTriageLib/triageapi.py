@@ -263,8 +263,9 @@ def ai_text(result: StudyResult | None, paused: bool) -> str:
     elif result.state == "SKIPPED":
         text = "Not analysable"
     elif result.finding == "POSITIVE":
-        volume = result.total_volume_ml if result.total_volume_ml is not None else sum(result.volumes_ml.values())
-        text = f"Hemorrhage suspected, {volume:.1f} mL"
+        volume = result.total_volume_ml if result.total_volume_ml is not None else sum(result.volumes_ml.values(), 0.0)
+        known = result.total_volume_ml is not None or bool(result.volumes_ml)
+        text = f"Hemorrhage suspected, {volume:.1f} mL" if known else "Hemorrhage suspected"
     elif result.finding == "NEGATIVE":
         text = "No hemorrhage found"
     else:
