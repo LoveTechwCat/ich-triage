@@ -12,10 +12,10 @@ This repo holds code, deployment configs and runnable PoCs. The design (architec
 | [`services/ai-worker`](services/ai-worker) | AI worker: jobs, DICOM to NIfTI, MONAI call, SEG/SR, priority flag | AI inference (VLAN 30) | Separate service with a PostgreSQL job table; binary model; tested end to end with the mock AI |
 | [`services/monai-app`](services/monai-app) | MONAI Label app: `hemorrhage_approved` (inference) and `hemorrhage_dev` (research) | AI inference + research | Binary model until the AI team's bundle; CPU or GPU |
 | [`services/triage-api`](services/triage-api) | AI results service: study list, review, live events | AI results / priority | Implemented to plan 2.5; [`openapi.json`](services/triage-api/openapi.json) published |
-| [`services/slicer-ich-triage`](services/slicer-ich-triage) | 3D Slicer module "ICH Triage" for radiologists | Clinical viewer | Skeleton: PACS DICOMweb setting and connection check |
+| [`services/slicer-ich-triage`](services/slicer-ich-triage) | 3D Slicer module "ICH Triage" for radiologists | Clinical viewer | Viewer PoC steps 1 to 6: worklist with AI state, AI SEG and SR, review, late mask, AI paused, corrected mask to the PACS |
 | [`deploy/staging`](deploy/staging) | Five-server Docker Compose staging | All layers | Runs the whole path on test data; no HA, Keycloak, cloud backup or GPU |
 | [`deploy/local`](deploy/local) | One-machine dev stack | Dev | Not started |
-| [`tools`](tools) | Simulators and data loaders (HIS, scanner, synthetic CT, mock AI) | Test support | Mock AI here; data loader in `deploy/staging/tools`; the rest not started |
+| [`tools`](tools) | CT-ICH preparation, data loader, mock AI, fake Triage API, simulators | Test support | CT-ICH preparation, mock AI and fake Triage API here; loader in `deploy/staging/tools`; simulators not started |
 
 ## Design references
 
@@ -29,7 +29,7 @@ This repo holds code, deployment configs and runnable PoCs. The design (architec
 
 ## CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the pytest suite of [`services/slicer-ich-triage`](services/slicer-ich-triage) on every push and pull request. 3D Slicer is not installed in CI, so the Slicer self-test runs only on a developer machine. [`.github/workflows/ai-inference.yml`](.github/workflows/ai-inference.yml) runs the AI worker and Triage API suites against PostgreSQL 17, the MONAI Label app self-test in its image, and builds the gateway, worker, API and mock AI images. Other components add their tests to CI as they get code.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the pytest suites of [`services/slicer-ich-triage`](services/slicer-ich-triage) and [`tools`](tools) on every push and pull request. 3D Slicer is not installed in CI, so the Slicer self-test runs only on a developer machine. [`.github/workflows/ai-inference.yml`](.github/workflows/ai-inference.yml) runs the AI worker and Triage API suites against PostgreSQL 17, the MONAI Label app self-test in its image, and builds the gateway, worker, API and mock AI images. Other components add their tests to CI as they get code.
 
 ## Not set up yet
 

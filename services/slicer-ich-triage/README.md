@@ -4,7 +4,7 @@
 
 A Python scripted module for 3D Slicer, the radiologists' reading workstation. The target: it shows the priority worklist, opens a study from the PACS, keeps the AI overlay off by default, shows the AI state and volume, lets the radiologist confirm or reject, loads a mask that arrives after the study is open, and saves a corrected mask as a new SEG.
 
-This first version is the skeleton: it stores the PACS DICOMweb address and checks the connection to it. It is the base for step 1 of the viewer PoC (open a study from dcm4chee over DICOMweb).
+All six steps of the viewer PoC are written: worklist with the AI state, open a study, AI SEG and SR, Confirm or Reject, late mask, "AI paused", and a corrected mask saved to the PACS. Login is not.
 
 Slicer is an installed application. This folder holds only our module, which Slicer loads from the repository; no Slicer source is copied or added as a submodule.
 
@@ -21,7 +21,14 @@ Implemented now:
 | Direction | Protocol | Content |
 |---|---|---|
 | PACS | QIDO-RS `GET {root}/studies?limit=1`, `Accept: application/dicom+json` (no auth, no proxy, 5 s timeout) | Connection check: 200 with a DICOM JSON array, or 204 when the PACS has no studies |
-| Application settings | `QSettings` key `ICHTriage/PacsDicomWebUrl` (default empty) | DICOMweb root, kept between Slicer sessions |
+| PACS | QIDO-RS `GET {root}/studies?limit=50&orderby=-StudyDate&orderby=-StudyTime&includefield=...` | Study list: date, patient, accession, description, modalities. `orderby` is a dcm4chee extension, so the module sorts again itself |
+| PACS | QIDO-RS `GET {root}/studies/{uid}/series?includefield=...` | Series of one study: modality, number, description, manufacturer, number of images |
+| PACS | WADO-RS through `DICOMUtils.importFromDICOMWeb`, one series | The CT series with the most images, into Slicer's DICOM database, then loaded and shown |
+| PACS | WADO-RS through `DICOMUtils.importFromDICOMWeb`, the AI SR and SEG series | AI result, picked as in the contract below |
+| PACS | STOW-RS `POST {root}/studies`, `multipart/related; type="application/dicom"` | Radiologist fix SEG (series 950), see below |
+| Triage API | `GET {api}/health`, `GET {api}/studies`, `POST {api}/studies/{uid}/review` (JSON, 5 s timeout) | AI state of every study, Confirm, Reject, Corrected |
+| Triage API | `GET {api}/events`, Server-Sent Events | `result` and `state` (a study result), `heartbeat` every 15 s |
+| Application settings | `QSettings` keys `ICHTriage/PacsDicomWebUrl`, `ICHTriage/TriageApiUrl`, `ICHTriage/Reader` (default empty) | DICOMweb root, Triage API root, reader's name |
 
 The QIDO-RS behaviour was checked in the dcm4chee-arc-light source at tag `5.35.2`, the PACS version in staging (`QidoRS.java`). In staging the DICOMweb root is `http://<pacs-host>/dcm4chee-arc/aets/DCM4CHEE/rs`, served on port 80 through the OHIF nginx proxy ([`deploy/staging/pacs`](../../deploy/staging/pacs)). The check shows only whether the PACS answered and whether it holds at least one study; it never shows or logs patient data from the answer.
 
@@ -29,11 +36,35 @@ Planned:
 
 | Direction | Protocol | Content |
 |---|---|---|
-| PACS | DICOMweb QIDO-RS, WADO-RS; STOW-RS for corrected SEG | Studies, AI SEG and SR |
-| Triage API | REST + Server-Sent Events | Worklist, AI state, review, live events |
-| Keycloak | OIDC Authorization Code + PKCE through the system browser | Token for every request |
+| Keycloak | OIDC Authorization Code + PKCE through the system browser | Token for every request; replaces the Reader field |
 
-Qt widgets are updated only from the main thread: a background thread reads SSE into a queue, and a `qt.QTimer` drains it. Today "Check connection" is a synchronous call with a 5 s timeout, so the panel is blocked for at most 5 s.
+Qt widgets are updated only from the main thread: a background thread reads the event stream into a queue, and a 1 s `qt.QTimer` drains it. The other calls are synchronous: "Check connection" and "Refresh" block the panel for at most 5 s each, and "Open study" until the CT series is downloaded and loaded (Slicer shows a progress dialog). Opening a study clears the scene, so one study is open at a time.
+
+The real Triage API is [`services/triage-api`](../triage-api). The self-test and the pytest suite use [`tools/fake_triage_api.py`](../../tools/fake_triage_api.py), which serves the same API without a database.
+
+"Open study" writes the time it took to the panel and to the Python log, split into search, download and load, for the viewer PoC. The log holds no patient data or UIDs.
+
+### AI result in the PACS
+
+The module reads the AI result as the Clinical and AI inference sides agreed ([`ICHTriageLib/contract.py`](ICHTriage/ICHTriageLib/contract.py), design: [Flow 2](https://jikei25.github.io/ich-architecture/index.html#flow-triage), [Slicer + MONAI section 3](https://jikei25.github.io/ich-architecture/slicer.html#module)):
+
+- The **SR** is the result and is always there once the AI has run: Comprehensive SR, series 901, Manufacturer `medical-ai`, description `AI hemorrhage report <version>`, TID 1500. One measurement group per segment, whose Tracking Identifier is the Segment Label, with its volume (SCT 118565006, in `ml`), and one group `All hemorrhage` with the total volume and the evaluation `ICH suspected` = Yes or No.
+- The **SEG** is the picture and exists only when the mask is not empty: series 900, same Manufacturer, description `AI hemorrhage <version>`, one segment per subtype present. Segments are found by Segment Label (`Hemorrhage` for the binary model; `Intraventricular hemorrhage`, `Intraparenchymal hemorrhage`, `Subarachnoid hemorrhage`, `Epidural hemorrhage`, `Subdural hemorrhage` later), never by number.
+- When a study holds results of two model versions, the SEG of the same version as the SR is used.
+
+The SR is read with pydicom, not loaded into the scene. The SEG is loaded hidden. "Show AI mask" asks once per study whether the radiologist has read the study first (FR6, automation bias) and writes the answer to the log. A study with no SR shows "No AI result yet"; an error shows "No AI result: ..."; neither looks like a negative study.
+
+### Worklist and AI state
+
+"Refresh" lists the 50 newest PACS studies and joins the Triage API's result to each by Study Instance UID. Unconfirmed positive studies go first, in red; everything else keeps its date order, because the AI flag only moves a study up (report, reading workflow). The AI column reads "AI not run yet", "AI queued", "AI running", "Hemorrhage suspected, 30.7 mL", "No hemorrhage found", "No AI result" (failed) or "Not analysable" (skipped), with the review in brackets.
+
+The event stream keeps it current: a new result updates its row, a study the list does not know yet triggers a new PACS search, and a result for the open study that had none loads its SR and SEG without reopening (late mask). With no heartbeat for 45 s, or a heartbeat that says the worker is down, the line above the list says "AI paused: studies are read in normal order" and studies without a result show "AI paused". Without a Triage API set, the AI column stays empty.
+
+Confirm and Reject post the review with the name in Reader.
+
+### Radiologist fix
+
+"Correct mask" copies the AI segmentation into a new "Radiologist correction" node and opens it in Segment Editor; the AI segmentation is hidden and never changed. "Save correction" exports it with Slicer's SEG exporter (dcmqi), then makes it the fix of the contract ([`contract.apply_fix_attributes`](ICHTriage/ICHTriageLib/contract.py)): new `2.25.` UIDs, series 950, Manufacturer `ich-triage-slicer` (the PACS export rule sends it to the gateway), Content Label `RADIOLOGIST_FIX`, the reader as Content Creator, and the corrected AI SEG's SOP Instance UID as Content Description. Segments that differ from the AI mask are marked MANUAL. It is stored over STOW-RS, then the review is posted as CORRECTED with the fix's series UID. An empty correction is refused: Reject says there is no hemorrhage.
 
 ## 3D Slicer version
 
@@ -76,16 +107,17 @@ Slicer is found at `-SlicerExe <path>`, then `$env:SLICER_EXE`, then the default
 
 ## Tests
 
-Unit tests for the Slicer-independent part (`ICHTriageLib/dicomweb.py`: URL checks, QIDO-RS result checks, HTTP errors), with plain Python 3.10 or later and pytest:
+Unit tests for the Slicer-independent part (`ICHTriageLib/dicomweb.py`: URL checks, QIDO-RS search and errors; `ICHTriageLib/contract.py`: picking the CT, AI SR and SEG series, reading the AI SR), with plain Python 3.10 or later and pytest. The contract tests build synthetic AI SEGs and SRs with highdicom and are skipped without it:
 
 ```powershell
 cd services\slicer-ich-triage
+python -m pip install -r tests\requirements.txt
 python -m pytest
 ```
 
 The fixture in [`tests/fixtures`](tests/fixtures) is a synthetic study in the DICOM JSON model, with no patient data; its README lists the sources of its shape.
 
-Slicer self-test (module registration in category "ICH", settings, Check connection against a fake PACS with one study and with none, with no server, and the button with an empty URL), headless:
+Slicer self-test (module registration in category "ICH", settings, Check connection against a fake PACS with one study and with none, with no server, and the button with an empty URL; the study list, Open study without a selection, a study without AI result; with the fake Triage API from `tools/`: the AI column, Confirm, "AI paused", and results arriving over the event stream), headless:
 
 ```powershell
 .\services\slicer-ich-triage\scripts\run-slicer-dev.ps1 -SelfTest
@@ -100,13 +132,15 @@ CMakeLists.txt                 Extension (SlicerICHTriage), for packaging later
 ICHTriage/                     Scripted module, as created by the Extension Wizard
   CMakeLists.txt
   ICHTriage.py                 Module, Widget, Logic, Test
-  ICHTriageLib/dicomweb.py     DICOMweb client, standard library only
+  ICHTriageLib/dicomweb.py     DICOMweb client (connection check, study and series search), standard library only
+  ICHTriageLib/contract.py     What the module picks from a study: CT series, AI SR and SEG; reads the SR; makes the fix SEG
+  ICHTriageLib/triageapi.py    Triage API client, event stream, heartbeat, worklist order
   Resources/UI/ICHTriage.ui
   Resources/Icons/ICHTriage.png
   Resources/requirements.txt
   Testing/
 scripts/run-slicer-dev.ps1     Start Slicer with this module, or run the self-test
-tests/                         pytest suite and QIDO-RS fixture
+tests/                         pytest suite, QIDO-RS fixture, synthetic AI SEG and SR (ai_fixtures.py)
 pyproject.toml                 pytest settings
 ```
 
@@ -114,11 +148,10 @@ The module has no parameter node: its settings are application-wide (`QSettings`
 
 ## Status
 
-Skeleton. The PACS DICOMweb setting and connection check work; pytest and the Slicer self-test pass on Windows with Slicer 5.12.4. Not yet tried against a real dcm4chee. Nothing opens a study or talks to the triage API yet, and the extension has not been built with CMake.
+Viewer PoC steps 1 to 6 are written. pytest checks the DICOMweb client (search, STOW-RS), the contract (AI SR and SEG built with highdicom, the fix attributes) and the Triage API client against the fake service; the Slicer self-test covers the panel against a fake PACS and the fake Triage API. Steps 1, 2 and 5 and the late mask were run against dcm4chee and the gateway with the mock AI in a local staging stack (see LoveTechwCat/ich-triage#2 and #4), with the AI SR written by a stand-in script until the gateway writes it. The real Triage API does not exist yet, and the extension has not been built with CMake.
 
 ## Next steps
 
-- Viewer PoC step 1: open a study from dcm4chee over DICOMweb (`DICOMUtils.importFromDICOMWeb`) and record the time from click to image.
-- Then the rest of the six-step viewer PoC: load SEG and SR, minimal worklist and AI panel, late mask, save a corrected mask, AI down and back up.
-- Move "Check connection" to a background thread with the `qt.QTimer` queue once the module makes longer calls.
+- Switch from the fake to the real Triage API (work item A6) and from the stand-in SR to the gateway's (A4).
+- Move the PACS calls to a background thread with the `qt.QTimer` queue.
 - Log in with OIDC and PKCE before the PACS requires authentication.

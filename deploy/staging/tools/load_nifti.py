@@ -3,10 +3,13 @@
 UIDs are derived from the file name, so loading the same file again resends identical instances and the
 archive keeps a single copy. Patient identity is synthetic (dataset name plus file number).
 
-Usage: load_nifti.py --host PACS_HOST [--port 11112] [--calling DATASET_LOADER] [--dataset CTICH] FILE.nii ...
+Usage: load_nifti.py --host PACS_HOST [--port 11112] [--calling DATASET_LOADER] [--dataset CTICH] [--interval S] FILE.nii ...
+
+--interval waits S seconds between two volumes, so studies arrive one by one as from a scanner.
 """
 import argparse
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -97,13 +100,16 @@ def main() -> int:
     parser.add_argument("--called", default="DCM4CHEE")
     parser.add_argument("--calling", default="DATASET_LOADER")
     parser.add_argument("--dataset", default="CTICH")
+    parser.add_argument("--interval", type=float, default=0, help="seconds to wait between two volumes")
     parser.add_argument("files", nargs="+", type=Path)
     args = parser.parse_args()
 
     ae = AE(ae_title=args.calling)
     ae.add_requested_context(CTImageStorage, ExplicitVRLittleEndian)
     failed = 0
-    for path in args.files:
+    for index, path in enumerate(args.files):
+        if index and args.interval > 0:
+            time.sleep(args.interval)
         assoc = ae.associate(args.host, args.port, ae_title=args.called)
         if not assoc.is_established:
             print(f"{path.name}: association refused or aborted", file=sys.stderr)

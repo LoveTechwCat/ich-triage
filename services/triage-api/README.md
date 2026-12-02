@@ -44,7 +44,7 @@ The tests create the AI worker's [`schema.sql`](../ai-worker/ai_worker/schema.sq
 
 ## Status
 
-Implemented to plan 2.5, run by [`deploy/staging/gateway`](../../deploy/staging/gateway). Checked on 2026-12-02 end to end with the AI worker and the mock AI: health, study list, and `result`, `state` and `heartbeat` events. Not yet used by the Slicer module.
+Implemented to plan 2.5, run by [`deploy/staging/gateway`](../../deploy/staging/gateway). Checked on 2026-12-02 end to end with the AI worker and the mock AI: health, study list, and `result`, `state` and `heartbeat` events. The Slicer module's client ([`ICHTriageLib/triageapi.py`](../slicer-ich-triage/ICHTriage/ICHTriageLib/triageapi.py)) follows the same API, including the 503 health answer; it is tested against [`tools/fake_triage_api.py`](../../tools/fake_triage_api.py), not yet against this service.
 
 ## Next steps
 

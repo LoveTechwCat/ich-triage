@@ -90,6 +90,19 @@ dcmExporterID: ORTHANC
 dcmDuration: PT10S
 dcmProperty: Modality=CT
 
+# A radiologist's corrected mask, saved from the ICH Triage module in 3D Slicer (STOW-RS, Manufacturer
+# ich-triage-slicer), goes to the gateway, which files it on the research Orthanc. AI SEGs (Manufacturer
+# medical-ai) do not match, so a result never loops back to the gateway.
+dn: cn=Radiologist fix to gateway,dicomDeviceName=dcm4chee-arc,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
+changetype: add
+objectClass: dcmExportRule
+cn: Radiologist fix to gateway
+dcmEntity: Series
+dcmExporterID: ORTHANC
+dcmDuration: PT5S
+dcmProperty: Modality=SEG
+dcmProperty: Manufacturer=ich-triage-slicer
+
 # Export tasks are polled every 5 seconds instead of the 1 minute default, to meet the 90 second target.
 dn: dicomDeviceName=dcm4chee-arc,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
 changetype: modify

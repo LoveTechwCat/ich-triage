@@ -1,0 +1,7 @@
+# Test settings only. The tools are scripts run directly with Python.
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"

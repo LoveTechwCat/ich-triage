@@ -21,6 +21,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass
 
 DEFAULT_TIMEOUT_SECONDS = 5.0
@@ -62,8 +63,8 @@ class QidoCheckResult:
     studies_returned: int
 
 
-def normalize_dicomweb_url(url: str | None) -> str:
-    """Check a DICOMweb root URL and return it without a trailing slash.
+def normalize_dicomweb_url(url: str | None, what: str = "PACS DICOMweb URL") -> str:
+    """Check a DICOMweb root URL (or another service root) and return it without a trailing slash.
 
     An empty value is allowed (the setting is optional) and returns ``""``.
     Raises ``UrlError`` for anything that is not a plain http(s) URL.
@@ -72,7 +73,6 @@ def normalize_dicomweb_url(url: str | None) -> str:
     if not text:
         return ""
     parts = urllib.parse.urlsplit(text)
-    what = "PACS DICOMweb URL"
     if parts.scheme not in ("http", "https"):
         raise UrlError(f"{what} must start with http:// or https:// (got {text!r}).")
     if not parts.hostname:
@@ -110,18 +110,32 @@ def _is_timeout(error: BaseException) -> bool:
     return isinstance(error, (TimeoutError, socket.timeout))
 
 
-def check_qido(base_url: str | None, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> QidoCheckResult:
-    """Run ``GET {base_url}/studies?limit=1`` and check the answer.
-
-    The request does not go through system proxies and sends no credentials.
-    Raises ``UrlError`` for an empty or bad URL and a ``DicomWebError``
-    subclass for every other failure, each with a message meant for the user.
-    """
+def _base(base_url: str | None) -> str:
     base = normalize_dicomweb_url(base_url)
     if not base:
         raise UrlError("PACS DICOMweb URL is empty. Set it first.")
-    url = base + "/studies?limit=1"
-    request = urllib.request.Request(url, headers={"Accept": DICOM_JSON}, method="GET")
+    return base
+
+
+def check_qido(base_url: str | None, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> QidoCheckResult:
+    """Run ``GET {base_url}/studies?limit=1`` and check the answer.
+
+    Raises ``UrlError`` for an empty or bad URL and a ``DicomWebError``
+    subclass for every other failure, each with a message meant for the user.
+    """
+    base = _base(base_url)
+    status, data = _get_json(base, "/studies?limit=1", timeout)
+    if status == 204:
+        return QidoCheckResult(base_url=base, status=status, studies_returned=0)
+    return QidoCheckResult(base_url=base, status=status, studies_returned=parse_qido_studies(data))
+
+
+def _get_json(base: str, path: str, timeout: float) -> tuple[int, object]:
+    """GET a DICOM JSON resource under the DICOMweb root; (204, None) when nothing matches.
+
+    No system proxy and no credentials (the PACS has no login yet, D9).
+    """
+    request = urllib.request.Request(base + path, headers={"Accept": DICOM_JSON}, method="GET")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     try:
@@ -166,19 +180,161 @@ def check_qido(base_url: str | None, timeout: float = DEFAULT_TIMEOUT_SECONDS) -
         raise DicomWebConnectionError(message) from None
 
     if status == 204:
-        return QidoCheckResult(base_url=base, status=status, studies_returned=0)
+        return status, None
     if len(body) > _MAX_RESPONSE_BYTES:
-        raise DicomWebFormatError(f"The QIDO-RS response from {base} is too large for a one-study search.")
+        raise DicomWebFormatError(f"The QIDO-RS response from {base} is too large.")
     if content_type not in (DICOM_JSON, "application/json"):
         raise DicomWebFormatError(
             f"The server at {base} answered with {content_type}, not DICOM JSON. "
             f"The URL should be the DICOMweb root, for example {EXAMPLE_DCM4CHEE_ROOT}."
         )
     try:
-        data = json.loads(body.decode("utf-8"))
+        return status, json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
-        raise DicomWebFormatError(f"The server at {base} did not answer the study search with valid JSON.") from None
-    return QidoCheckResult(base_url=base, status=status, studies_returned=parse_qido_studies(data))
+        raise DicomWebFormatError(f"The server at {base} did not answer the search with valid JSON.") from None
+
+
+# --- Study and series search --------------------------------------------------
+
+STUDY_FIELDS = {
+    "study_uid": "0020000D",
+    "study_date": "00080020",
+    "study_time": "00080030",
+    "accession": "00080050",
+    "description": "00081030",
+    "patient_name": "00100010",
+    "patient_id": "00100020",
+    "modalities": "00080061",
+}
+SERIES_FIELDS = {
+    "series_uid": "0020000E",
+    "modality": "00080060",
+    "number": "00200011",
+    "description": "0008103E",
+    "manufacturer": "00080070",
+    "instances": "00201209",
+}
+
+
+@dataclass(frozen=True)
+class StudySummary:
+    study_uid: str
+    study_date: str = ""
+    study_time: str = ""
+    accession: str = ""
+    description: str = ""
+    patient_name: str = ""
+    patient_id: str = ""
+    modalities: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SeriesSummary:
+    series_uid: str
+    modality: str = ""
+    number: int | None = None
+    description: str = ""
+    manufacturer: str = ""
+    instances: int | None = None
+
+
+def _values(item: dict, tag: str) -> list:
+    element = item.get(tag)
+    if not isinstance(element, dict):
+        return []
+    values = element.get("Value") or []
+    if element.get("vr") == "PN":
+        return [v.get("Alphabetic", "") if isinstance(v, dict) else str(v) for v in values]
+    return values
+
+
+def _text(item: dict, tag: str) -> str:
+    values = _values(item, tag)
+    return str(values[0]) if values else ""
+
+
+def _number(item: dict, tag: str) -> int | None:
+    values = _values(item, tag)
+    try:
+        return int(values[0]) if values else None
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_studies(data: object) -> list[StudySummary]:
+    parse_qido_studies(data)
+    return [
+        StudySummary(
+            study_uid=_text(item, STUDY_FIELDS["study_uid"]),
+            study_date=_text(item, STUDY_FIELDS["study_date"]),
+            study_time=_text(item, STUDY_FIELDS["study_time"]),
+            accession=_text(item, STUDY_FIELDS["accession"]),
+            description=_text(item, STUDY_FIELDS["description"]),
+            patient_name=_text(item, STUDY_FIELDS["patient_name"]),
+            patient_id=_text(item, STUDY_FIELDS["patient_id"]),
+            modalities=tuple(str(v) for v in _values(item, STUDY_FIELDS["modalities"])),
+        )
+        for item in data
+    ]
+
+
+def parse_series(data: object) -> list[SeriesSummary]:
+    if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        raise DicomWebFormatError("The QIDO-RS series search did not return a DICOM JSON array.")
+    series = []
+    for item in data:
+        uid = _text(item, SERIES_FIELDS["series_uid"])
+        if not uid:
+            raise DicomWebFormatError("The QIDO-RS response holds a series without a Series Instance UID (0020000E).")
+        series.append(
+            SeriesSummary(
+                series_uid=uid,
+                modality=_text(item, SERIES_FIELDS["modality"]),
+                number=_number(item, SERIES_FIELDS["number"]),
+                description=_text(item, SERIES_FIELDS["description"]),
+                manufacturer=_text(item, SERIES_FIELDS["manufacturer"]),
+                instances=_number(item, SERIES_FIELDS["instances"]),
+            )
+        )
+    return series
+
+
+def search_studies(base_url: str | None, limit: int = 50, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> list[StudySummary]:
+    """Newest studies first. ``orderby`` is a dcm4chee extension; other servers may ignore it."""
+    base = _base(base_url)
+    query = urllib.parse.urlencode(
+        [("limit", str(limit)), ("orderby", "-StudyDate"), ("orderby", "-StudyTime")]
+        + [("includefield", tag) for tag in STUDY_FIELDS.values()]
+    )
+    status, data = _get_json(base, "/studies?" + query, timeout)
+    studies = [] if status == 204 else parse_studies(data)
+    return sorted(studies, key=lambda s: (s.study_date, s.study_time), reverse=True)
+
+
+def store_instances(base_url: str | None, instances: list[bytes], timeout: float = 30.0) -> int:
+    """STOW-RS: POST the DICOM files (Part 10 bytes) to ``{root}/studies``. Returns the HTTP status (200 or 202)."""
+    base = _base(base_url)
+    boundary = "ich-triage-" + uuid.uuid4().hex
+    body = b"".join(b"--" + boundary.encode() + b"\r\nContent-Type: application/dicom\r\n\r\n" + data + b"\r\n" for data in instances)
+    body += b"--" + boundary.encode() + b"--\r\n"
+    request = urllib.request.Request(
+        base + "/studies", data=body, method="POST",
+        headers={"Content-Type": f'multipart/related; type="application/dicom"; boundary={boundary}', "Accept": DICOM_JSON})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        raise DicomWebServerError(f"The PACS at {base} refused the stored SEG (HTTP {error.code} {error.reason}).") from None
+    except (urllib.error.URLError, OSError) as error:
+        raise DicomWebConnectionError(f"Cannot store to {base}: {getattr(error, 'reason', error)}.") from None
+
+
+def search_series(base_url: str | None, study_uid: str, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> list[SeriesSummary]:
+    base = _base(base_url)
+    query = urllib.parse.urlencode([("includefield", tag) for tag in SERIES_FIELDS.values()])
+    status, data = _get_json(base, f"/studies/{urllib.parse.quote(study_uid, safe='')}/series?{query}", timeout)
+    return [] if status == 204 else parse_series(data)
 
 
 def format_result(result: QidoCheckResult) -> str:
