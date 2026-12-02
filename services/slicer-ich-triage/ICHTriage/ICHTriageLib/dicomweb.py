@@ -21,6 +21,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass
 
 DEFAULT_TIMEOUT_SECONDS = 5.0
@@ -308,6 +309,25 @@ def search_studies(base_url: str | None, limit: int = 50, timeout: float = DEFAU
     status, data = _get_json(base, "/studies?" + query, timeout)
     studies = [] if status == 204 else parse_studies(data)
     return sorted(studies, key=lambda s: (s.study_date, s.study_time), reverse=True)
+
+
+def store_instances(base_url: str | None, instances: list[bytes], timeout: float = 30.0) -> int:
+    """STOW-RS: POST the DICOM files (Part 10 bytes) to ``{root}/studies``. Returns the HTTP status (200 or 202)."""
+    base = _base(base_url)
+    boundary = "ich-triage-" + uuid.uuid4().hex
+    body = b"".join(b"--" + boundary.encode() + b"\r\nContent-Type: application/dicom\r\n\r\n" + data + b"\r\n" for data in instances)
+    body += b"--" + boundary.encode() + b"--\r\n"
+    request = urllib.request.Request(
+        base + "/studies", data=body, method="POST",
+        headers={"Content-Type": f'multipart/related; type="application/dicom"; boundary={boundary}', "Accept": DICOM_JSON})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        raise DicomWebServerError(f"The PACS at {base} refused the stored SEG (HTTP {error.code} {error.reason}).") from None
+    except (urllib.error.URLError, OSError) as error:
+        raise DicomWebConnectionError(f"Cannot store to {base}: {getattr(error, 'reason', error)}.") from None
 
 
 def search_series(base_url: str | None, study_uid: str, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> list[SeriesSummary]:

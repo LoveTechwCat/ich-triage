@@ -275,3 +275,47 @@ def test_search_series_of_one_study(pacs):
 def test_parse_series_needs_a_series_uid():
     with pytest.raises(dicomweb.DicomWebFormatError, match="0020000E"):
         dicomweb.parse_series([{"00080060": {"vr": "CS", "Value": ["CT"]}}])
+
+
+# --- STOW-RS ------------------------------------------------------------------------------
+
+
+class _StowHandler(http.server.BaseHTTPRequestHandler):
+    received = []
+    status = 200
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        type(self).received.append((self.path, self.headers["Content-Type"], body))
+        self.send_response(type(self).status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.fixture
+def stow():
+    _StowHandler.received, _StowHandler.status = [], 200
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StowHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/rs"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_store_instances_posts_multipart_related(stow):
+    assert dicomweb.store_instances(stow, [b"DICM-one", b"DICM-two"]) == 200
+    path, content_type, body = _StowHandler.received[0]
+    assert path == "/rs/studies"
+    assert content_type.startswith('multipart/related; type="application/dicom"; boundary=')
+    boundary = content_type.split("boundary=")[1].encode()
+    parts = [p for p in body.split(b"--" + boundary) if p.strip(b"-\r\n")]
+    assert [p.split(b"\r\n\r\n", 1)[1].rstrip(b"\r\n") for p in parts] == [b"DICM-one", b"DICM-two"]
+
+
+def test_store_instances_reports_a_refusal(stow):
+    _StowHandler.status = 409
+    with pytest.raises(dicomweb.DicomWebServerError, match="409"):
+        dicomweb.store_instances(stow, [b"DICM"])

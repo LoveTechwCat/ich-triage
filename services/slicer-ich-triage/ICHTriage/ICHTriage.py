@@ -41,7 +41,7 @@ class ICHTriage(ScriptedLoadableModule):
         self.parent.contributors = ["LoveTechwCat (ich-triage)"]
         self.parent.helpText = _("""
 Radiologist module of the ICH (intracerebral hemorrhage) AI triage system.
-Worklist of the newest studies with their AI state, opening a study over DICOMweb with its AI result (mask hidden until asked for), and Confirm or Reject.
+Worklist of the newest studies with their AI state, opening a study over DICOMweb with its AI result (mask hidden until asked for), Confirm or Reject, and saving a corrected mask to the PACS.
 See <a href="https://github.com/LoveTechwCat/ich-triage/tree/main/services/slicer-ich-triage">the module README</a>.
 """)
         self.parent.acknowledgementText = _("""
@@ -114,6 +114,9 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.ui.showMaskButton.connect("toggled(bool)", self.onShowMask)
         self.ui.confirmButton.connect("clicked(bool)", lambda: self.onReview("CONFIRMED"))
         self.ui.rejectButton.connect("clicked(bool)", lambda: self.onReview("REJECTED"))
+        self.fix = None
+        self.ui.correctMaskButton.connect("clicked(bool)", self.onCorrectMask)
+        self.ui.saveFixButton.connect("clicked(bool)", self.onSaveFix)
 
         # Stretch so the panel content stays at the top.
         self.layout.addStretch(1)
@@ -327,6 +330,9 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
     def loadAiResult(self, studyUid: str) -> None:
         self.aiResult = None
         self.askedOwnRead = False
+        self.fix = None
+        self.ui.correctMaskButton.enabled = False
+        self.ui.saveFixButton.enabled = False
         self.ui.showMaskButton.blockSignals(True)
         self.ui.showMaskButton.checked = False
         self.ui.showMaskButton.blockSignals(False)
@@ -342,6 +348,7 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             return
         self._setAiStatus(self.aiResult.summary(), ok=self.aiResult.report is not None)
         self.ui.showMaskButton.enabled = self.aiResult.segmentation is not None
+        self.ui.correctMaskButton.enabled = self.aiResult.segmentation is not None
 
     def showReview(self) -> None:
         """AI state of the open study from the Triage API, and the Confirm and Reject buttons."""
@@ -375,14 +382,50 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.showReview()
         return True
 
-    def onShowMask(self, show: bool) -> None:
-        if not self.aiResult or not self.aiResult.segmentation:
-            return
-        if show and not self.askedOwnRead:
-            # FR6: ask before the first look, to limit automation bias. The answer goes to the log only.
+    def askOwnReadOnce(self) -> None:
+        # FR6: ask before the first look at the AI mask, to limit automation bias. The answer goes to the log only.
+        if not self.askedOwnRead:
             readFirst = slicer.util.confirmYesNoDisplay(_("Have you read the study yourself before looking at the AI mask?"))
             logging.info("ICH Triage: AI mask shown, read the study first: %s", "yes" if readFirst else "no")
             self.askedOwnRead = True
+
+    def onCorrectMask(self) -> None:
+        if not self.aiResult or not self.aiResult.segmentation:
+            return
+        self.askOwnReadOnce()
+        self.ui.showMaskButton.checked = False
+        self.fix = self.logic.startCorrection(self.aiResult.segmentation)
+        self.ui.saveFixButton.enabled = True
+        self.ui.reviewLabel.text = _("Edit \"Radiologist correction\" in Segment Editor, then come back and click Save correction.")
+        if not slicer.app.testingEnabled():
+            slicer.util.selectModule("SegmentEditor")
+            editor = slicer.modules.segmenteditor.widgetRepresentation().self().editor
+            editor.setSegmentationNode(self.fix)
+            editor.setSourceVolumeNode(self.logic.ctVolume)
+
+    def onSaveFix(self) -> bool:
+        reader = self.ui.readerLineEdit.text.strip()
+        if not reader:
+            self.ui.reviewLabel.text = _("Type your name in Reader first.")
+            return False
+        self.logic.setReader(reader)
+        try:
+            with slicer.util.WaitCursor():
+                fixSeriesUid = self.logic.saveCorrection(self.fix, self.aiResult)
+        except (dicomweb.DicomWebError, dicomweb.UrlError, contract.ContractError, RuntimeError, ValueError) as error:
+            self.ui.reviewLabel.text = _("Correction not saved: {error}").format(error=error)
+            return False
+        self.ui.saveFixButton.enabled = False
+        if self.logic.triageUrl() and self.results.get(self.openStudyUid):
+            return self.onReview("CORRECTED", fixSeriesUid)
+        self.ui.reviewLabel.text = _("Correction saved to the PACS.")
+        return True
+
+    def onShowMask(self, show: bool) -> None:
+        if not self.aiResult or not self.aiResult.segmentation:
+            return
+        if show:
+            self.askOwnReadOnce()
         self.aiResult.segmentation.GetDisplayNode().SetVisibility(show)
         self.ui.showMaskButton.text = _("Hide AI mask") if show else _("Show AI mask")
 
@@ -406,6 +449,7 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
 
     def __init__(self) -> None:
         ScriptedLoadableModuleLogic.__init__(self)
+        self.ctVolume = None
 
     def pacsUrl(self) -> str:
         value = qt.QSettings().value(self.PACS_URL_SETTING)
@@ -476,6 +520,7 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
         if not volumes:
             raise RuntimeError(_("the CT series was downloaded but Slicer could not load it as a volume"))
         slicer.util.setSliceViewerLayers(background=volumes[0], foreground=None, label=None, fit=True)
+        self.ctVolume = volumes[0]
         timing = OpenTiming(searched - start, downloaded - searched, time.monotonic() - downloaded, ct.instances)
         # No patient data or UIDs in the log.
         logging.info("ICH Triage: %s", timing.summary())
@@ -496,6 +541,8 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
                 if series.series_uid not in (imported or []):
                     raise RuntimeError(_("the AI result could not be downloaded from the PACS"))
         files = slicer.dicomDatabase.filesForSeries(found.sr.series_uid)
+        if not files:
+            raise RuntimeError(_('the AI report was downloaded but is not in the Slicer DICOM database'))
         report = contract.parse_ai_report(pydicom.dcmread(files[0]))
         if found.seg is None:
             return AiResult(report)
@@ -510,14 +557,70 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
         node.GetDisplayNode().SetVisibility(False)
         segmentation = node.GetSegmentation()
         names = [segmentation.GetNthSegment(i).GetName() for i in range(segmentation.GetNumberOfSegments())]
-        return AiResult(report, node, [n for n in names if n not in contract.SEGMENT_CODES])
+        segSopUid = (slicer.dicomDatabase.instancesForSeries(found.seg.series_uid) or [""])[0]
+        return AiResult(report, node, [n for n in names if n not in contract.SEGMENT_CODES], segSopUid)
+
+    def startCorrection(self, aiSegmentation):
+        """A copy of the AI mask to edit; the AI segmentation itself is never changed."""
+        fix = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "Radiologist correction")
+        fix.CreateDefaultDisplayNodes()
+        if self.ctVolume:
+            fix.SetReferenceImageGeometryParameterFromVolumeNode(self.ctVolume)
+        fix.GetSegmentation().DeepCopy(aiSegmentation.GetSegmentation())
+        aiSegmentation.GetDisplayNode().SetVisibility(False)
+        return fix
+
+    def saveCorrection(self, fix, aiResult: "AiResult", pacsUrl: str | None = None) -> str:
+        """Export the corrected mask as a SEG, make it a radiologist fix (plan 2.4) and store it. Returns its series UID."""
+        import os
+        import tempfile
+
+        import numpy as np
+        import pydicom
+        from DICOMSegmentationPlugin import DICOMSegmentationExporter
+
+        if fix is None or aiResult is None or aiResult.segmentation is None:
+            raise RuntimeError(_("there is no corrected mask; click Correct mask first"))
+        reader = self.reader()
+        ai = aiResult.segmentation
+        segmentation = fix.GetSegmentation()
+        for i in range(segmentation.GetNumberOfSegments()):
+            segmentId = segmentation.GetNthSegmentID(i)
+            segment = segmentation.GetSegment(segmentId)
+            same = ai.GetSegmentation().GetSegment(segmentId) is not None and np.array_equal(
+                slicer.util.arrayFromSegmentBinaryLabelmap(fix, segmentId, self.ctVolume),
+                slicer.util.arrayFromSegmentBinaryLabelmap(ai, segmentId, self.ctVolume))
+            if not same:
+                segment.SetTag("DICOM.SegmentAlgorithmType", "MANUAL")
+                segment.RemoveTag("DICOM.SegmentAlgorithmName")
+
+        exporter = DICOMSegmentationExporter(fix, contentCreatorName=reader)
+        outputDir = tempfile.mkdtemp(prefix="ich-triage-fix-")
+        path = os.path.join(outputDir, "fix.dcm")
+        try:
+            exporter.export(outputDir, "fix.dcm", {"SeriesNumber": str(contract.FIX_SERIES_NUMBER),
+                                                   "SeriesDescription": "Radiologist correction"}, skipEmpty=True)
+        except DICOMSegmentationExporter.NoNonEmptySegmentsFoundError:
+            raise RuntimeError(_("the corrected mask is empty; use Reject when there is no hemorrhage")) from None
+        finally:
+            exporter.cleanup()
+        ds = pydicom.dcmread(path)
+        contract.apply_fix_attributes(ds, aiResult.segSopUid, reader)
+        ds.save_as(path)
+        with open(path, "rb") as stream:
+            dicomweb.store_instances(pacsUrl or self.pacsUrl(), [stream.read()])
+        os.remove(path)
+        os.rmdir(outputDir)
+        logging.info("ICH Triage: correction saved to the PACS")
+        return str(ds.SeriesInstanceUID)
 
 
 class AiResult:
-    def __init__(self, report=None, segmentation=None, unknownSegments=()) -> None:
+    def __init__(self, report=None, segmentation=None, unknownSegments=(), segSopUid="") -> None:
         self.report = report
         self.segmentation = segmentation
         self.unknownSegments = list(unknownSegments)
+        self.segSopUid = segSopUid
 
     def summary(self) -> str:
         if self.report is None:

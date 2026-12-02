@@ -217,6 +217,36 @@
        </layout>
       </item>
       <item>
+       <layout class="QHBoxLayout" name="correctionLayout">
+        <item>
+         <widget class="QPushButton" name="correctMaskButton">
+          <property name="toolTip">
+           <string>Copy the AI mask into a new segmentation and edit it in Segment Editor. The AI mask is kept.</string>
+          </property>
+          <property name="text">
+           <string>Correct mask</string>
+          </property>
+          <property name="enabled">
+           <bool>false</bool>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="saveFixButton">
+          <property name="toolTip">
+           <string>Save the corrected mask to the PACS as a new SEG (STOW-RS) and record the review as corrected.</string>
+          </property>
+          <property name="text">
+           <string>Save correction</string>
+          </property>
+          <property name="enabled">
+           <bool>false</bool>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item>
        <widget class="QLabel" name="reviewLabel">
         <property name="wordWrap">
          <bool>true</bool>
