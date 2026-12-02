@@ -91,3 +91,21 @@ def test_find_ai_series_without_result():
 def test_find_ai_series_does_not_mix_versions():
     found = contract.find_ai_series([_series("2", "SEG", "AI hemorrhage v1"), _series("3", "SR", "AI hemorrhage report v2")])
     assert found.seg is None
+
+
+def test_fix_attributes_follow_the_contract():
+    ct = fx.ct_series()
+    seg = roundtrip(fx.ai_seg(ct, ["Hemorrhage"]))
+    ai_uid, ai_series = seg.SOPInstanceUID, seg.SeriesInstanceUID
+    contract.apply_fix_attributes(seg, ai_uid, "Test^Reader")
+    fix = roundtrip(seg)
+    assert (fix.Manufacturer, fix.SeriesNumber, fix.ContentLabel) == ("ich-triage-slicer", 950, "RADIOLOGIST_FIX")
+    assert fix.SeriesInstanceUID != ai_series and fix.SeriesInstanceUID.startswith("2.25.")
+    assert fix.file_meta.MediaStorageSOPInstanceUID == fix.SOPInstanceUID
+    assert fix.ContentDescription == ai_uid and str(fix.ContentCreatorName) == "Test^Reader"
+    assert fix.StudyInstanceUID == ct[0].StudyInstanceUID
+
+
+def test_only_a_seg_can_be_a_fix():
+    with pytest.raises(contract.ContractError, match="Only a SEG"):
+        contract.apply_fix_attributes(fx.ct_series()[0], "2.25.1", "R")

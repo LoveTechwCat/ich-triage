@@ -1,6 +1,9 @@
 import http.server
 import json
 import logging
+import sys
+import urllib.request
+from pathlib import Path
 import socket
 import threading
 import time
@@ -16,7 +19,7 @@ from slicer.ScriptedLoadableModule import (
     ScriptedLoadableModuleWidget,
 )
 
-from ICHTriageLib import contract, dicomweb
+from ICHTriageLib import contract, dicomweb, triageapi
 
 #
 # ICHTriage
@@ -38,7 +41,7 @@ class ICHTriage(ScriptedLoadableModule):
         self.parent.contributors = ["LoveTechwCat (ich-triage)"]
         self.parent.helpText = _("""
 Radiologist module of the ICH (intracerebral hemorrhage) AI triage system.
-Lists the newest studies in the PACS, opens one over DICOMweb and loads the AI result, with the mask hidden until asked for.
+Worklist of the newest studies with their AI state, opening a study over DICOMweb with its AI result (mask hidden until asked for), Confirm or Reject, and saving a corrected mask to the PACS.
 See <a href="https://github.com/LoveTechwCat/ich-triage/tree/main/services/slicer-ich-triage">the module README</a>.
 """)
         self.parent.acknowledgementText = _("""
@@ -79,6 +82,11 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
 
         self.ui.pacsUrlLineEdit.connect("editingFinished()", self.onPacsUrlEdited)
         self.ui.checkConnectionButton.connect("clicked(bool)", self.onCheckConnection)
+        self.ui.triageUrlLineEdit.placeholderText = "http://<gateway-host>:8090/api/v1"
+        self.ui.triageUrlLineEdit.text = self.logic.triageUrl()
+        self.ui.triageUrlLineEdit.connect("editingFinished()", self.onTriageUrlEdited)
+        self.ui.readerLineEdit.text = self.logic.reader()
+        self.ui.readerLineEdit.connect("editingFinished()", lambda: self.logic.setReader(self.ui.readerLineEdit.text))
 
         table = self.ui.studiesTable
         table.setColumnCount(len(self.STUDY_COLUMNS))
@@ -86,6 +94,17 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         table.horizontalHeader().setStretchLastSection(True)
         table.verticalHeader().hide()
         self.studies = []
+        self.rows = []
+        self.results = {}
+        self.heartbeat = triageapi.Heartbeat()
+        self.triageError = ""
+        self.openStudyUid = None
+        self.stream = None
+        self.wasPaused = None
+        # The event stream fills a queue in its own thread; this timer reads it on the main thread.
+        self.timer = qt.QTimer()
+        self.timer.setInterval(1000)
+        self.timer.connect("timeout()", self.onTick)
         self.ui.refreshStudiesButton.connect("clicked(bool)", self.onRefreshStudies)
         self.ui.openStudyButton.connect("clicked(bool)", self.onOpenStudy)
         table.connect("cellDoubleClicked(int,int)", lambda row, column: self.onOpenStudy())
@@ -93,12 +112,66 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.aiResult = None
         self.askedOwnRead = False
         self.ui.showMaskButton.connect("toggled(bool)", self.onShowMask)
+        self.ui.confirmButton.connect("clicked(bool)", lambda: self.onReview("CONFIRMED"))
+        self.ui.rejectButton.connect("clicked(bool)", lambda: self.onReview("REJECTED"))
+        self.fix = None
+        self.ui.correctMaskButton.connect("clicked(bool)", self.onCorrectMask)
+        self.ui.saveFixButton.connect("clicked(bool)", self.onSaveFix)
 
         # Stretch so the panel content stays at the top.
         self.layout.addStretch(1)
+        self.startEvents()
 
     def cleanup(self) -> None:
-        pass
+        self.stopEvents()
+
+    def startEvents(self) -> None:
+        self.stopEvents()
+        if self.logic.triageUrl():
+            self.stream = triageapi.EventStream(self.logic.triageUrl()).start()
+            self.timer.start()
+
+    def stopEvents(self) -> None:
+        self.timer.stop()
+        if self.stream:
+            self.stream.stop()
+            self.stream = None
+
+    def onTick(self) -> None:
+        """Apply what the event stream brought: heartbeats, new results (late mask), a drop."""
+        changed, unknownStudy = False, False
+        for _ in range(100):
+            try:
+                event, data = self.stream.events.get_nowait() if self.stream else (None, None)
+            except Exception:  # queue.Empty
+                break
+            if event is None:
+                break
+            if event == "heartbeat":
+                self.heartbeat.beat(data)
+                self.triageError = ""
+            elif event in ("result", "state"):
+                try:
+                    result = triageapi.parse_result(data)
+                except triageapi.TriageApiError as error:
+                    logging.warning("ICH Triage: %s", error)
+                    continue
+                self.results[result.study_uid] = result
+                changed = True
+                unknownStudy = unknownStudy or result.study_uid not in {s.study_uid for s in self.studies}
+                if result.study_uid == self.openStudyUid and result.state == "DONE" and not (self.aiResult and self.aiResult.report):
+                    # Late mask: the result came after the study was opened.
+                    self.loadAiResult(self.openStudyUid)
+        paused = self.aiPaused()
+        if unknownStudy and self.logic.pacsUrl():
+            try:
+                self.studies = self.logic.searchStudies()
+            except (dicomweb.DicomWebError, dicomweb.UrlError) as error:
+                logging.warning("ICH Triage: study search after a new AI result failed: %s", error)
+        if changed or paused != self.wasPaused:
+            self.wasPaused = paused
+            self.renderWorklist()
+            self.showReview()
 
     def _showStatus(self, text: str, ok: bool) -> None:
         color = "#1a7f37" if ok else "#cf222e"
@@ -106,10 +179,11 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.ui.statusTextEdit.plainText = text
 
     STUDY_COLUMNS = (
-        ("Date", lambda s: _formatDate(s.study_date, s.study_time)),
-        ("Patient", lambda s: s.patient_name.replace("^", " ")),
-        ("Accession", lambda s: s.accession),
-        ("Description", lambda s: s.description),
+        ("AI", lambda row: row.ai_text),
+        ("Date", lambda row: _formatDate(row.study.study_date, row.study.study_time)),
+        ("Patient", lambda row: row.study.patient_name.replace("^", " ")),
+        ("Accession", lambda row: row.study.accession),
+        ("Description", lambda row: row.study.description),
     )
 
     def onPacsUrlEdited(self) -> bool:
@@ -118,6 +192,18 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         except dicomweb.UrlError as error:
             self._showStatus(str(error), ok=False)
             return False
+        return True
+
+    def onTriageUrlEdited(self) -> bool:
+        before = self.logic.triageUrl()
+        try:
+            self.ui.triageUrlLineEdit.text = self.logic.setTriageUrl(self.ui.triageUrlLineEdit.text)
+        except dicomweb.UrlError as error:
+            self._setAiService(str(error), ok=False)
+            return False
+        if self.logic.triageUrl() != before:
+            self.heartbeat = triageapi.Heartbeat()
+            self.startEvents()
         return True
 
     def onCheckConnection(self) -> None:
@@ -145,21 +231,66 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.ui.studyStatusLabel.setStyleSheet("" if ok else "color: #cf222e;")
         self.ui.studyStatusLabel.text = text
 
+    def _setAiService(self, text: str, ok: bool = True) -> None:
+        self.ui.aiServiceLabel.setStyleSheet("" if ok else "color: #cf222e; font-weight: bold;")
+        self.ui.aiServiceLabel.text = text
+
+    def aiPaused(self) -> bool:
+        return bool(self.logic.triageUrl()) and (bool(self.triageError) or self.heartbeat.paused())
+
+    def _showAiService(self) -> None:
+        if not self.logic.triageUrl():
+            self._setAiService(_("No Triage API set: the worklist shows no AI state."), ok=False)
+        elif self.triageError:
+            self._setAiService(_("AI state unknown: {error} Studies are read in normal order.").format(error=self.triageError), ok=False)
+        elif self.heartbeat.paused():
+            self._setAiService(_("AI paused: studies are read in normal order."), ok=False)
+        else:
+            self._setAiService(_("AI running."))
+
+    def refreshResults(self) -> None:
+        """AI state of every study, from the Triage API. A failure leaves the worklist without AI state, never negative."""
+        self.triageError = ""
+        if not self.logic.triageUrl():
+            self.results = {}
+            return
+        try:
+            self.heartbeat.beat(self.logic.triageHealth())
+            self.results = self.logic.triageResults()
+        except (triageapi.TriageApiError, dicomweb.UrlError) as error:
+            self.triageError = str(error)
+            self.results = {}
+
+    def renderWorklist(self) -> None:
+        selected = self.selectedStudy()
+        self.rows = triageapi.build_worklist(self.studies, self.results, paused=self.aiPaused())
+        table = self.ui.studiesTable
+        table.setRowCount(len(self.rows))
+        for index, row in enumerate(self.rows):
+            for column, (_title, value) in enumerate(self.STUDY_COLUMNS):
+                item = qt.QTableWidgetItem(value(row) if column or self.logic.triageUrl() else "")
+                if column == 0 and row.result and row.result.finding == "POSITIVE" and row.result.review is None:
+                    item.setForeground(qt.QBrush(qt.QColor("#cf222e")))
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                table.setItem(index, column, item)
+            if selected and row.study.study_uid == selected.study_uid:
+                table.selectRow(index)
+        table.resizeColumnsToContents()
+        self._showAiService()
+
     def onRefreshStudies(self) -> None:
-        if not self.onPacsUrlEdited():
+        if not self.onPacsUrlEdited() or not self.onTriageUrlEdited():
             return
         try:
             with slicer.util.WaitCursor():
                 self.studies = self.logic.searchStudies()
+                self.refreshResults()
         except (dicomweb.DicomWebError, dicomweb.UrlError) as error:
             self._setStudyStatus(_("Search failed: {error}").format(error=error), ok=False)
             return
-        table = self.ui.studiesTable
-        table.setRowCount(len(self.studies))
-        for row, study in enumerate(self.studies):
-            for column, (_title, value) in enumerate(self.STUDY_COLUMNS):
-                table.setItem(row, column, qt.QTableWidgetItem(value(study)))
-        table.resizeColumnsToContents()
+        self.renderWorklist()
         if not self.studies:
             self._setStudyStatus(_("No studies in the PACS."))
         elif len(self.studies) == 1:
@@ -169,7 +300,7 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
 
     def selectedStudy(self):
         rows = {index.row() for index in self.ui.studiesTable.selectedIndexes()}
-        return self.studies[rows.pop()] if len(rows) == 1 else None
+        return self.rows[rows.pop()].study if len(rows) == 1 and self.rows else None
 
     def onOpenStudy(self) -> None:
         study = self.selectedStudy()
@@ -186,7 +317,9 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             self._setStudyStatus(_("Could not open the study: {error}").format(error=error), ok=False)
         else:
             self._setStudyStatus(timing.summary())
+            self.openStudyUid = study.study_uid
             self.loadAiResult(study.study_uid)
+            self.showReview()
         finally:
             self.ui.openStudyButton.enabled = True
 
@@ -197,6 +330,9 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
     def loadAiResult(self, studyUid: str) -> None:
         self.aiResult = None
         self.askedOwnRead = False
+        self.fix = None
+        self.ui.correctMaskButton.enabled = False
+        self.ui.saveFixButton.enabled = False
         self.ui.showMaskButton.blockSignals(True)
         self.ui.showMaskButton.checked = False
         self.ui.showMaskButton.blockSignals(False)
@@ -212,15 +348,84 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             return
         self._setAiStatus(self.aiResult.summary(), ok=self.aiResult.report is not None)
         self.ui.showMaskButton.enabled = self.aiResult.segmentation is not None
+        self.ui.correctMaskButton.enabled = self.aiResult.segmentation is not None
+
+    def showReview(self) -> None:
+        """AI state of the open study from the Triage API, and the Confirm and Reject buttons."""
+        result = self.results.get(self.openStudyUid) if self.openStudyUid else None
+        canReview = result is not None and result.state == "DONE" and not self.triageError
+        self.ui.confirmButton.enabled = canReview
+        self.ui.rejectButton.enabled = canReview
+        if self.openStudyUid is None:
+            text = ""
+        elif not self.logic.triageUrl():
+            text = _("No Triage API set: Confirm and Reject are off.")
+        else:
+            text = _("Triage API: {state}.").format(state=triageapi.ai_text(result, self.aiPaused()))
+            if result and result.review:
+                text += " " + _("Reviewed by {reader}.").format(reader=result.review.reader.replace("^", " "))
+        self.ui.reviewLabel.text = text
+
+    def onReview(self, decision: str, fixSeriesUid: str = "") -> bool:
+        reader = self.ui.readerLineEdit.text.strip()
+        if not reader:
+            self.ui.reviewLabel.text = _("Type your name in Reader first.")
+            return False
+        self.logic.setReader(reader)
+        try:
+            result = self.logic.review(self.openStudyUid, decision, fixSeriesUid)
+        except (triageapi.TriageApiError, dicomweb.UrlError) as error:
+            self.ui.reviewLabel.text = _("Review not saved: {error}").format(error=error)
+            return False
+        self.results[result.study_uid] = result
+        self.renderWorklist()
+        self.showReview()
+        return True
+
+    def askOwnReadOnce(self) -> None:
+        # FR6: ask before the first look at the AI mask, to limit automation bias. The answer goes to the log only.
+        if not self.askedOwnRead:
+            readFirst = slicer.util.confirmYesNoDisplay(_("Have you read the study yourself before looking at the AI mask?"))
+            logging.info("ICH Triage: AI mask shown, read the study first: %s", "yes" if readFirst else "no")
+            self.askedOwnRead = True
+
+    def onCorrectMask(self) -> None:
+        if not self.aiResult or not self.aiResult.segmentation:
+            return
+        self.askOwnReadOnce()
+        self.ui.showMaskButton.checked = False
+        self.fix = self.logic.startCorrection(self.aiResult.segmentation)
+        self.ui.saveFixButton.enabled = True
+        self.ui.reviewLabel.text = _("Edit \"Radiologist correction\" in Segment Editor, then come back and click Save correction.")
+        if not slicer.app.testingEnabled():
+            slicer.util.selectModule("SegmentEditor")
+            editor = slicer.modules.segmenteditor.widgetRepresentation().self().editor
+            editor.setSegmentationNode(self.fix)
+            editor.setSourceVolumeNode(self.logic.ctVolume)
+
+    def onSaveFix(self) -> bool:
+        reader = self.ui.readerLineEdit.text.strip()
+        if not reader:
+            self.ui.reviewLabel.text = _("Type your name in Reader first.")
+            return False
+        self.logic.setReader(reader)
+        try:
+            with slicer.util.WaitCursor():
+                fixSeriesUid = self.logic.saveCorrection(self.fix, self.aiResult)
+        except (dicomweb.DicomWebError, dicomweb.UrlError, contract.ContractError, RuntimeError, ValueError) as error:
+            self.ui.reviewLabel.text = _("Correction not saved: {error}").format(error=error)
+            return False
+        self.ui.saveFixButton.enabled = False
+        if self.logic.triageUrl() and self.results.get(self.openStudyUid):
+            return self.onReview("CORRECTED", fixSeriesUid)
+        self.ui.reviewLabel.text = _("Correction saved to the PACS.")
+        return True
 
     def onShowMask(self, show: bool) -> None:
         if not self.aiResult or not self.aiResult.segmentation:
             return
-        if show and not self.askedOwnRead:
-            # FR6: ask before the first look, to limit automation bias. The answer goes to the log only.
-            readFirst = slicer.util.confirmYesNoDisplay(_("Have you read the study yourself before looking at the AI mask?"))
-            logging.info("ICH Triage: AI mask shown, read the study first: %s", "yes" if readFirst else "no")
-            self.askedOwnRead = True
+        if show:
+            self.askOwnReadOnce()
         self.aiResult.segmentation.GetDisplayNode().SetVisibility(show)
         self.ui.showMaskButton.text = _("Hide AI mask") if show else _("Show AI mask")
 
@@ -238,10 +443,13 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
     """
 
     PACS_URL_SETTING = "ICHTriage/PacsDicomWebUrl"
+    TRIAGE_URL_SETTING = "ICHTriage/TriageApiUrl"
+    READER_SETTING = "ICHTriage/Reader"
     CONNECTION_TIMEOUT_SECONDS = dicomweb.DEFAULT_TIMEOUT_SECONDS
 
     def __init__(self) -> None:
         ScriptedLoadableModuleLogic.__init__(self)
+        self.ctVolume = None
 
     def pacsUrl(self) -> str:
         value = qt.QSettings().value(self.PACS_URL_SETTING)
@@ -252,6 +460,33 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
         normalized = dicomweb.normalize_dicomweb_url(url)
         qt.QSettings().setValue(self.PACS_URL_SETTING, normalized)
         return normalized
+
+    def triageUrl(self) -> str:
+        value = qt.QSettings().value(self.TRIAGE_URL_SETTING)
+        return str(value) if value else ""
+
+    def setTriageUrl(self, url: str) -> str:
+        normalized = dicomweb.normalize_dicomweb_url(url, triageapi.WHAT)
+        qt.QSettings().setValue(self.TRIAGE_URL_SETTING, normalized)
+        return normalized
+
+    def reader(self) -> str:
+        value = qt.QSettings().value(self.READER_SETTING)
+        return str(value) if value else ""
+
+    def setReader(self, name: str) -> None:
+        qt.QSettings().setValue(self.READER_SETTING, name.strip())
+
+    def triageHealth(self) -> dict:
+        return triageapi.get_health(self.triageUrl(), timeout=self.CONNECTION_TIMEOUT_SECONDS)
+
+    def triageResults(self) -> dict:
+        return triageapi.list_results(self.triageUrl(), timeout=self.CONNECTION_TIMEOUT_SECONDS)
+
+    def review(self, studyUid: str, decision: str, fixSeriesUid: str = ""):
+        # The reader's name goes to the Triage API, never to the log.
+        return triageapi.post_review(self.triageUrl(), studyUid, decision, self.reader(), fixSeriesUid,
+                                     timeout=self.CONNECTION_TIMEOUT_SECONDS)
 
     def checkConnection(self, pacsUrl: str | None = None) -> dicomweb.QidoCheckResult:
         """Run a one-study QIDO-RS search on the PACS. Raises dicomweb.DicomWebError or dicomweb.UrlError."""
@@ -285,6 +520,7 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
         if not volumes:
             raise RuntimeError(_("the CT series was downloaded but Slicer could not load it as a volume"))
         slicer.util.setSliceViewerLayers(background=volumes[0], foreground=None, label=None, fit=True)
+        self.ctVolume = volumes[0]
         timing = OpenTiming(searched - start, downloaded - searched, time.monotonic() - downloaded, ct.instances)
         # No patient data or UIDs in the log.
         logging.info("ICH Triage: %s", timing.summary())
@@ -305,6 +541,8 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
                 if series.series_uid not in (imported or []):
                     raise RuntimeError(_("the AI result could not be downloaded from the PACS"))
         files = slicer.dicomDatabase.filesForSeries(found.sr.series_uid)
+        if not files:
+            raise RuntimeError(_('the AI report was downloaded but is not in the Slicer DICOM database'))
         report = contract.parse_ai_report(pydicom.dcmread(files[0]))
         if found.seg is None:
             return AiResult(report)
@@ -319,14 +557,70 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
         node.GetDisplayNode().SetVisibility(False)
         segmentation = node.GetSegmentation()
         names = [segmentation.GetNthSegment(i).GetName() for i in range(segmentation.GetNumberOfSegments())]
-        return AiResult(report, node, [n for n in names if n not in contract.SEGMENT_CODES])
+        segSopUid = (slicer.dicomDatabase.instancesForSeries(found.seg.series_uid) or [""])[0]
+        return AiResult(report, node, [n for n in names if n not in contract.SEGMENT_CODES], segSopUid)
+
+    def startCorrection(self, aiSegmentation):
+        """A copy of the AI mask to edit; the AI segmentation itself is never changed."""
+        fix = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "Radiologist correction")
+        fix.CreateDefaultDisplayNodes()
+        if self.ctVolume:
+            fix.SetReferenceImageGeometryParameterFromVolumeNode(self.ctVolume)
+        fix.GetSegmentation().DeepCopy(aiSegmentation.GetSegmentation())
+        aiSegmentation.GetDisplayNode().SetVisibility(False)
+        return fix
+
+    def saveCorrection(self, fix, aiResult: "AiResult", pacsUrl: str | None = None) -> str:
+        """Export the corrected mask as a SEG, make it a radiologist fix (plan 2.4) and store it. Returns its series UID."""
+        import os
+        import tempfile
+
+        import numpy as np
+        import pydicom
+        from DICOMSegmentationPlugin import DICOMSegmentationExporter
+
+        if fix is None or aiResult is None or aiResult.segmentation is None:
+            raise RuntimeError(_("there is no corrected mask; click Correct mask first"))
+        reader = self.reader()
+        ai = aiResult.segmentation
+        segmentation = fix.GetSegmentation()
+        for i in range(segmentation.GetNumberOfSegments()):
+            segmentId = segmentation.GetNthSegmentID(i)
+            segment = segmentation.GetSegment(segmentId)
+            same = ai.GetSegmentation().GetSegment(segmentId) is not None and np.array_equal(
+                slicer.util.arrayFromSegmentBinaryLabelmap(fix, segmentId, self.ctVolume),
+                slicer.util.arrayFromSegmentBinaryLabelmap(ai, segmentId, self.ctVolume))
+            if not same:
+                segment.SetTag("DICOM.SegmentAlgorithmType", "MANUAL")
+                segment.RemoveTag("DICOM.SegmentAlgorithmName")
+
+        exporter = DICOMSegmentationExporter(fix, contentCreatorName=reader)
+        outputDir = tempfile.mkdtemp(prefix="ich-triage-fix-")
+        path = os.path.join(outputDir, "fix.dcm")
+        try:
+            exporter.export(outputDir, "fix.dcm", {"SeriesNumber": str(contract.FIX_SERIES_NUMBER),
+                                                   "SeriesDescription": "Radiologist correction"}, skipEmpty=True)
+        except DICOMSegmentationExporter.NoNonEmptySegmentsFoundError:
+            raise RuntimeError(_("the corrected mask is empty; use Reject when there is no hemorrhage")) from None
+        finally:
+            exporter.cleanup()
+        ds = pydicom.dcmread(path)
+        contract.apply_fix_attributes(ds, aiResult.segSopUid, reader)
+        ds.save_as(path)
+        with open(path, "rb") as stream:
+            dicomweb.store_instances(pacsUrl or self.pacsUrl(), [stream.read()])
+        os.remove(path)
+        os.rmdir(outputDir)
+        logging.info("ICH Triage: correction saved to the PACS")
+        return str(ds.SeriesInstanceUID)
 
 
 class AiResult:
-    def __init__(self, report=None, segmentation=None, unknownSegments=()) -> None:
+    def __init__(self, report=None, segmentation=None, unknownSegments=(), segSopUid="") -> None:
         self.report = report
         self.segmentation = segmentation
         self.unknownSegments = list(unknownSegments)
+        self.segSopUid = segSopUid
 
     def summary(self) -> str:
         if self.report is None:
@@ -439,6 +733,8 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_WidgetListsStudies,
             self.test_WidgetOpenNeedsASelection,
             self.test_WidgetStudyWithoutAiResult,
+            self.test_WorklistWithTriageApi,
+            self.test_EventsUpdateTheWorklist,
         ):
             self.setUp()
             try:
@@ -446,6 +742,23 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             finally:
                 self.tearDown()
         self.delayDisplay("All ICHTriage tests passed")
+
+    def _startFakeTriageApi(self):
+        """The fake service from tools/, or None when the module runs outside the repository."""
+        tools = Path(__file__).resolve().parents[3] / "tools"
+        if not (tools / "fake_triage_api.py").exists():
+            return None, None
+        sys.path.insert(0, str(tools))
+        import fake_triage_api
+
+        server = fake_triage_api.make_server(port=0, heartbeat=0.5)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+    def _post(self, url, body):
+        request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(request, timeout=5).read()
 
     def _startFakePacs(self, hasStudies):
         _FakePacsHandler.hasStudies = hasStudies
@@ -539,7 +852,7 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             server.shutdown()
             server.server_close()
         self.assertEqual(widget.ui.studiesTable.rowCount, 1)
-        self.assertEqual(widget.ui.studiesTable.item(0, 1).text(), "Test Synthetic")
+        self.assertEqual(widget.ui.studiesTable.item(0, 2).text(), "Test Synthetic")
         self.assertEqual(widget.ui.studyStatusLabel.text, "1 study.")
 
     def test_WidgetOpenNeedsASelection(self):
@@ -563,3 +876,82 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             server.server_close()
         self.assertEqual(widget.ui.aiStatusLabel.text, "No AI result yet.")
         self.assertFalse(widget.ui.showMaskButton.enabled)
+
+    def test_WorklistWithTriageApi(self):
+        self.delayDisplay("Worklist with the AI state, AI paused, and Confirm")
+        triage, root = self._startFakeTriageApi()
+        if triage is None:
+            self.delayDisplay("tools/fake_triage_api.py not found, skipped")
+            return
+        pacs, url = self._startFakePacs(hasStudies=True)
+        uid = _SAMPLE_STUDY["0020000D"]["Value"][0]
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        try:
+            self._post(root + "/fake/studies", {"studyInstanceUid": uid, "state": "DONE", "finding": "POSITIVE",
+                                                "priority": "URGENT", "totalVolumeMl": 12.0})
+            widget.ui.pacsUrlLineEdit.text = url
+            widget.ui.triageUrlLineEdit.text = root + "/api/v1"
+            widget.ui.refreshStudiesButton.click()
+            self.assertEqual(widget.ui.studiesTable.item(0, 0).text(), "Hemorrhage suspected, 12.0 mL")
+            self.assertEqual(widget.ui.aiServiceLabel.text, "AI running.")
+
+            widget.openStudyUid = uid
+            widget.showReview()
+            self.assertTrue(widget.ui.confirmButton.enabled)
+            widget.ui.readerLineEdit.text = "Test^Reader"
+            widget.ui.confirmButton.click()
+            self.assertEqual(widget.results[uid].review.decision, "CONFIRMED")
+            self.assertEqual(widget.ui.studiesTable.item(0, 0).text(), "Hemorrhage suspected, 12.0 mL (confirmed)")
+
+            self._post(root + "/fake/pause", {})
+            widget.ui.refreshStudiesButton.click()
+            self.assertEqual(widget.ui.aiServiceLabel.text, "AI paused: studies are read in normal order.")
+        finally:
+            widget.openStudyUid = None
+            widget.ui.triageUrlLineEdit.text = ""
+            widget.onTriageUrlEdited()
+            for server in (pacs, triage):
+                server.shutdown()
+                server.server_close()
+
+    def _tickUntil(self, widget, condition, seconds=5.0):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            widget.onTick()
+            if condition():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_EventsUpdateTheWorklist(self):
+        self.delayDisplay("A result arriving later updates the list; no heartbeat means AI paused")
+        triage, root = self._startFakeTriageApi()
+        if triage is None:
+            self.delayDisplay("tools/fake_triage_api.py not found, skipped")
+            return
+        pacs, url = self._startFakePacs(hasStudies=True)
+        uid = _SAMPLE_STUDY["0020000D"]["Value"][0]
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        try:
+            widget.ui.pacsUrlLineEdit.text = url
+            widget.ui.triageUrlLineEdit.text = root + "/api/v1"
+            widget.ui.refreshStudiesButton.click()
+            widget.timer.stop()  # the test drives onTick itself
+            self.assertEqual(widget.ui.studiesTable.item(0, 0).text(), "AI not run yet")
+
+            self._post(root + "/fake/studies", {"studyInstanceUid": uid, "state": "RUNNING"})
+            self.assertTrue(self._tickUntil(widget, lambda: widget.ui.studiesTable.item(0, 0).text() == "AI running"))
+            self._post(root + "/fake/studies", {"studyInstanceUid": uid, "state": "DONE", "finding": "NEGATIVE"})
+            self.assertTrue(self._tickUntil(widget, lambda: widget.ui.studiesTable.item(0, 0).text() == "No hemorrhage found"))
+
+            widget.heartbeat.timeout = 1.0
+            self._post(root + "/fake/pause", {})
+            self.assertTrue(self._tickUntil(widget, lambda: widget.ui.aiServiceLabel.text.startswith("AI paused")))
+            self._post(root + "/fake/resume", {})
+            self.assertTrue(self._tickUntil(widget, lambda: widget.ui.aiServiceLabel.text == "AI running."))
+        finally:
+            widget.ui.triageUrlLineEdit.text = ""
+            widget.onTriageUrlEdited()
+            for server in (pacs, triage):
+                server.shutdown()
+                server.server_close()

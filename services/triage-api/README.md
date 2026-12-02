@@ -21,7 +21,7 @@ AI states: not run, running, done and awaiting confirmation, no result. None of 
 
 ## Status
 
-Not started, API to be designed.
+Not started. The API is outlined in the design (Slicer + MONAI, section 3) and in the plan (section 2.5). Until it exists, `tools/fake_triage_api.py` serves the same API from memory, and the Slicer module's client (`services/slicer-ich-triage/ICHTriage/ICHTriageLib/triageapi.py`) is tested against it.
 
 ## Next steps
 

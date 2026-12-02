@@ -13,6 +13,7 @@ The agreement is the "Clinical + AI Inference implementation plan", section 2, a
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 
 from .dicomweb import SeriesSummary
@@ -110,6 +111,30 @@ class AiReport:
         if self.model_version:
             parts.append(f"model {self.model_version}")
         return ", ".join(parts) + "."
+
+
+def new_uid() -> str:
+    return "2.25." + str(uuid.uuid4().int)
+
+
+def apply_fix_attributes(ds, ai_seg_sop_uid: str, reader: str) -> None:
+    """Turn the SEG Slicer exported into a radiologist fix as agreed (plan 2.4): new UIDs, series 950,
+    Manufacturer ich-triage-slicer, so the PACS export rule sends it to the gateway and never the AI SEG."""
+    if getattr(ds, "Modality", "") != "SEG":
+        raise ContractError("Only a SEG can be saved as a radiologist fix.")
+    ds.SeriesInstanceUID = new_uid()
+    ds.SOPInstanceUID = new_uid()
+    if getattr(ds, "file_meta", None) is not None:
+        ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+    ds.Manufacturer = FIX_MANUFACTURER
+    ds.ManufacturerModelName = "ICH Triage"
+    ds.SeriesNumber = FIX_SERIES_NUMBER
+    ds.InstanceNumber = 1
+    ds.SeriesDescription = "Radiologist correction"
+    ds.ContentLabel = "RADIOLOGIST_FIX"
+    # LO holds 64 characters, exactly the longest UID, so no prefix: the description is the corrected AI SEG.
+    ds.ContentDescription = ai_seg_sop_uid
+    ds.ContentCreatorName = reader
 
 
 def _concept(item) -> tuple[str, str, str]:
