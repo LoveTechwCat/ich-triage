@@ -67,6 +67,17 @@ services:
       DEID_KEY: ${DEID_KEY:-}
     logging: *logging
 
+  # Triage API for the ICH Triage module in 3D Slicer: AI state per study, reviews, Server-Sent Events.
+  triage-api:
+    build: ../../../services/triage-api
+    image: medical-ai/triage-api:0.1
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${TRIAGE_API_PORT:-8090}:8090"
+    environment:
+      DATABASE_URL: postgresql://triage_api:${TRIAGE_API_DB_PASSWORD:?run generate-env.sh}@${DATABASE_HOST}:${DB_PORT:-5432}/ai
+    logging: *logging
+
   # MONAI Label inference server: only hemorrhage_approved, an empty datastore, the registry read-only.
   # No published port: only the AI worker reaches it, at http://monai:8000. Not started with the "mock" profile.
   monai:
