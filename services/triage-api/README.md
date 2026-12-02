@@ -25,7 +25,7 @@ Not started, API to be designed.
 
 ## Next steps
 
-- Design the API (endpoints, event stream, error cases) and record it in ich-architecture.
+- Write the OpenAPI file from the outline in [Slicer + MONAI, section 3](https://jikei25.github.io/ich-architecture/slicer.html#module) (added in jikei25/ich-architecture#13): study results, review, Server-Sent Events with a 15 s heartbeat.
 - Implement it here with tests.
 - Store results in PostgreSQL.
 - Check the OIDC token on every request.

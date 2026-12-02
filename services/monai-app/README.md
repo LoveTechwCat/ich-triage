@@ -24,10 +24,10 @@ AI inference (VLAN 30) and AI research (VLAN 40, server at the HCMUT lab). Desig
 
 ## Status
 
-Code still in ich-architecture: `deploy/staging/monai` (app `ich`, `monailabel==0.8.8`, CPU in staging), run by the gateway and research projects of `deploy/staging`. The staging PoC ran the data path end to end; the mask is still binary (label `hemorrhage` = 1) until the AI team's bundle arrives.
+Code in [`deploy/staging/monai`](../../deploy/staging/monai) (app `ich`, `monailabel==0.8.8`, CPU in staging), run by the gateway and research projects of `deploy/staging`. The staging PoC ran the data path end to end; the mask is still binary (label `hemorrhage` = 1) until the AI team's bundle arrives.
 
 ## Next steps
 
-- Move the app here.
+- Move the app from `deploy/staging/monai` into this folder.
 - Get the bundle and the label table (classes 1–5) from the AI team.
 - Turn on MONAI Label authentication through Keycloak on the research server before any real data.

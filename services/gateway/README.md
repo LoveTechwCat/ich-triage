@@ -21,9 +21,9 @@ AI inference layer, VLAN 30. Runs as N+1 active-active nodes sharing one Postgre
 
 ## Status
 
-Code still in `ich-architecture/deploy/staging/gateway/`: Orthanc 26.9.1 image, `plugin/ai_bridge.py` (the AI worker in staging, see [`../ai-worker`](../ai-worker)), `plugin/nifti_bridge.py` and its self-test.
+Code in [`deploy/staging/gateway/`](../../deploy/staging/gateway): Orthanc 26.9.1 image, `plugin/ai_bridge.py` (the AI worker in staging, see [`../ai-worker`](../ai-worker)), `plugin/nifti_bridge.py` and its self-test.
 
 ## Next steps
 
-- Move the gateway image and plugins here.
+- Move the gateway image and plugins from `deploy/staging/gateway` into this folder.
 - Add the fail-closed de-identification plugin step and its tests.
