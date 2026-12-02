@@ -62,8 +62,8 @@ class QidoCheckResult:
     studies_returned: int
 
 
-def normalize_dicomweb_url(url: str | None) -> str:
-    """Check a DICOMweb root URL and return it without a trailing slash.
+def normalize_dicomweb_url(url: str | None, what: str = "PACS DICOMweb URL") -> str:
+    """Check a DICOMweb root URL (or another service root) and return it without a trailing slash.
 
     An empty value is allowed (the setting is optional) and returns ``""``.
     Raises ``UrlError`` for anything that is not a plain http(s) URL.
@@ -72,7 +72,6 @@ def normalize_dicomweb_url(url: str | None) -> str:
     if not text:
         return ""
     parts = urllib.parse.urlsplit(text)
-    what = "PACS DICOMweb URL"
     if parts.scheme not in ("http", "https"):
         raise UrlError(f"{what} must start with http:// or https:// (got {text!r}).")
     if not parts.hostname:
