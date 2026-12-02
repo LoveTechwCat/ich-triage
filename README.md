@@ -11,8 +11,8 @@ This repo holds code, deployment configs and runnable PoCs. The design (architec
 | [`services/gateway`](services/gateway) | Orthanc gateway between the PACS and the AI side | AI inference (VLAN 30) | Code in `deploy/staging/gateway` |
 | [`services/ai-worker`](services/ai-worker) | AI worker: jobs, DICOM to NIfTI, MONAI call, SEG/SR, priority flag | AI inference (VLAN 30) | Runs as an Orthanc plugin in staging |
 | [`services/monai-app`](services/monai-app) | MONAI Label app: `hemorrhage_approved` (inference) and `hemorrhage_dev` (research) | AI inference + research | Code in `deploy/staging/monai` |
-| [`services/triage-api`](services/triage-api) | AI results service: study list, review, live events | AI results / priority | Not started, API to be designed |
-| [`services/slicer-ich-triage`](services/slicer-ich-triage) | 3D Slicer module "ICH Triage" for radiologists | Clinical viewer | Skeleton: PACS DICOMweb setting and connection check |
+| [`services/triage-api`](services/triage-api) | AI results service: study list, review, live events | AI results / priority | Not started; `tools/fake_triage_api.py` serves the API meanwhile |
+| [`services/slicer-ich-triage`](services/slicer-ich-triage) | 3D Slicer module "ICH Triage" for radiologists | Clinical viewer | Viewer PoC steps 1 to 6: worklist with AI state, AI SEG and SR, review, late mask, AI paused, corrected mask to the PACS |
 | [`deploy/staging`](deploy/staging) | Five-server Docker Compose staging | All layers | Runs the whole path on test data; no HA, Keycloak, cloud backup or GPU |
 | [`deploy/local`](deploy/local) | One-machine dev stack | Dev | Not started |
 | [`tools`](tools) | CT-ICH preparation, data loader, mock AI, simulators | Test support | CT-ICH preparation here; loader and mock AI in `deploy/staging/tools`; simulators not started |
