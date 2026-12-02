@@ -164,3 +164,30 @@ def test_ai_text_leaves_out_a_volume_it_does_not_have():
     assert api.ai_text(_result("a", finding="POSITIVE"), paused=False) == "Hemorrhage suspected"
     with_parts = api.StudyResult("a", "DONE", finding="POSITIVE", volumes_ml={"IPH": 2.0, "SDH": 1.5})
     assert api.ai_text(with_parts, paused=False) == "Hemorrhage suspected, 3.5 mL"
+
+
+def test_health_503_still_gives_the_health_body():
+    import http.server
+
+    class Down(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"status": "degraded", "worker": "down", "inference": "up", "modelVersion": "v1"}).encode()
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Down)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        health = api.get_health(f"http://127.0.0.1:{httpd.server_address[1]}/api/v1")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    beat = api.Heartbeat()
+    beat.beat(health)
+    assert health["worker"] == "down" and beat.paused()

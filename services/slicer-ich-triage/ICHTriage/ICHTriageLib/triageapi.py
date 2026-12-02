@@ -94,7 +94,8 @@ def _base(url: str | None) -> str:
     return base
 
 
-def _call(base: str, path: str, body: dict | None = None, timeout: float = DEFAULT_TIMEOUT_SECONDS):
+def _call(base: str, path: str, body: dict | None = None, timeout: float = DEFAULT_TIMEOUT_SECONDS,
+          body_on: tuple = ()):
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(base + path, data=data, method="GET" if body is None else "POST",
                                      headers={"Accept": "application/json", "Content-Type": "application/json"})
@@ -105,9 +106,12 @@ def _call(base: str, path: str, body: dict | None = None, timeout: float = DEFAU
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None
+        text = error.read()
+        if error.code in body_on:
+            return json.loads(text or b"null")
         detail = ""
         try:
-            detail = json.loads(error.read()).get("error", "")
+            detail = json.loads(text).get("error", "")
         except (ValueError, AttributeError):
             pass
         raise TriageApiError(f"The Triage API answered HTTP {error.code}{': ' + detail if detail else ''}.") from None
@@ -119,7 +123,8 @@ def _call(base: str, path: str, body: dict | None = None, timeout: float = DEFAU
 
 
 def get_health(url: str | None, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> dict:
-    health = _call(_base(url), "/health", timeout=timeout)
+    # The real service answers 503 with the same body when the worker or inference is down.
+    health = _call(_base(url), "/health", timeout=timeout, body_on=(503,))
     if not isinstance(health, dict):
         raise TriageApiError("The Triage API has no /health.")
     return health
