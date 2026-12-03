@@ -232,7 +232,10 @@ class Worker:
 
         def body(store):
             nonlocal last_sweep
-            intake.jobs = store
+            if intake.jobs is not store:
+                # A new connection after an error: the advisory lock went with the old one.
+                intake.jobs = store
+                intake.leader = False
             store.fail_abandoned(self.config.max_attempts)
             if not intake.lead():
                 return False

@@ -208,3 +208,17 @@ def test_a_fix_is_skipped_when_research_is_off(store, source):
     intake.poll()
     job = run(worker, store)
     assert (job["state"], job["error"]) == ("SKIPPED", "research copy disabled (RESEARCH_URL is empty)")
+
+
+def test_intake_takes_its_lock_again_after_a_reconnect(store, source, database_url):
+    from ai_worker import jobs
+
+    worker, intake = setup(store, source)
+    body = worker.intake_loop(intake)
+    intake.leader = True  # led on a connection that has since dropped, taking the advisory lock with it
+    with jobs.connect(database_url) as conn:
+        fresh = jobs.Jobs(conn)
+        body(fresh)
+        held = conn.execute("""SELECT count(*) AS n FROM pg_locks
+                               WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted""").fetchone()["n"]
+    assert intake.jobs is fresh and held == 1
