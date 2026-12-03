@@ -18,6 +18,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      # The AI worker reads Orthanc's change and LastUpdate times as UTC (sweep of lost stable events).
+      TZ: UTC
       ORTHANC__REGISTERED_USERS: '{"ai": "${ORTHANC_AI_PASSWORD:?run generate-env.sh}"}'
       ORTHANC__DICOM_WEB__ENABLE: "true"
       # "pacs" is where results go (AE AI_RESULTS, port 11113). "dcm4chee" is the only AE allowed to store here;
