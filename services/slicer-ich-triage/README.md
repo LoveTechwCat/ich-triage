@@ -117,13 +117,13 @@ python -m pytest
 
 The fixture in [`tests/fixtures`](tests/fixtures) is a synthetic study in the DICOM JSON model, with no patient data; its README lists the sources of its shape.
 
-Slicer self-test (module registration in category "ICH", settings, Check connection against a fake PACS with one study and with none, with no server, and the button with an empty URL; the study list, Open study without a selection, a study without AI result; with the fake Triage API from `tools/`: the AI column, Confirm, "AI paused", and results arriving over the event stream), headless:
+Slicer self-test (module registration in category "ICH", settings, Check connection against a fake PACS with one study and with none, with no server, and the button with an empty URL; the study list, Open study without a selection, a study without AI result; with the fake Triage API from `tools/`: the AI column, Confirm, "AI paused", and results arriving over the event stream; and that loading an AI SEG never renders it in a view before the radiologist asks), headless:
 
 ```powershell
 .\services\slicer-ich-triage\scripts\run-slicer-dev.ps1 -SelfTest
 ```
 
-It runs Slicer with `--no-splash --testing --no-main-window` and exits with 0 when all tests pass. `--testing` uses temporary settings, so your saved URL is not touched. In the Slicer window, the same tests run from **Reload and Test** in the module panel (Developer mode).
+It runs Slicer with `--no-splash --testing --no-main-window` and exits with 0 when all tests pass. The SEG rendering test needs slice views, so it is skipped headless and runs from **Reload and Test** or with `--testing` and a main window. `--testing` uses temporary settings, so your saved URL is not touched. In the Slicer window, the same tests run from **Reload and Test** in the module panel (Developer mode).
 
 ## Layout
 

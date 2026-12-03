@@ -9,6 +9,7 @@ import threading
 import time
 
 import qt
+import vtk
 
 import slicer
 from slicer.i18n import tr as _
@@ -547,18 +548,34 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
         if found.seg is None:
             return AiResult(report)
 
-        nodeIds = DICOMUtils.loadSeriesByUID([found.seg.series_uid])
-        nodes = [slicer.mrmlScene.GetNodeByID(i) for i in nodeIds]
-        segmentations = [n for n in nodes if n and n.IsA("vtkMRMLSegmentationNode")]
-        if not segmentations:
-            raise RuntimeError(_("the AI SEG was downloaded but Slicer could not load it"))
-        node = segmentations[0]
-        node.CreateDefaultDisplayNodes()
-        node.GetDisplayNode().SetVisibility(False)
+        node = self.loadAiSegmentation(found.seg.series_uid)
         segmentation = node.GetSegmentation()
         names = [segmentation.GetNthSegment(i).GetName() for i in range(segmentation.GetNumberOfSegments())]
         segSopUid = (slicer.dicomDatabase.instancesForSeries(found.seg.series_uid) or [""])[0]
         return AiResult(report, node, [n for n in names if n not in contract.SEGMENT_CODES], segSopUid)
+
+    def loadAiSegmentation(self, seriesUid: str):
+        """Load an AI SEG series already in the DICOM database as a hidden segmentation node.
+
+        The SEG loader shows a temporary labelmap and a visible segmentation while it works, so no view may render
+        until both are hidden: the radiologist must not see the AI mask before asking for it (FR6).
+        """
+        from DICOMLib import DICOMUtils
+
+        slicer.app.pauseRender()
+        try:
+            nodeIds = DICOMUtils.loadSeriesByUID([seriesUid])
+            nodes = [slicer.mrmlScene.GetNodeByID(i) for i in nodeIds]
+            segmentations = [n for n in nodes if n and n.IsA("vtkMRMLSegmentationNode")]
+            for node in segmentations:
+                node.CreateDefaultDisplayNodes()
+                node.GetDisplayNode().SetVisibility(False)
+            slicer.util.setSliceViewerLayers(label=None)
+        finally:
+            slicer.app.resumeRender()
+        if not segmentations:
+            raise RuntimeError(_("the AI SEG was downloaded but Slicer could not load it"))
+        return segmentations[0]
 
     def startCorrection(self, aiSegmentation):
         """A copy of the AI mask to edit; the AI segmentation itself is never changed."""
@@ -703,6 +720,35 @@ def _unusedLocalPort() -> int:
         return sock.getsockname()[1]
 
 
+def _writeSyntheticCt(directory: str) -> str:
+    """Four 16 x 16 CT slices with made-up identity, written to directory. Returns the series UID."""
+    import numpy as np
+    import pydicom
+    from pydicom.dataset import Dataset, FileMetaDataset
+    from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
+
+    study, series, frame = generate_uid(), generate_uid(), generate_uid()
+    for k in range(4):
+        ds = Dataset()
+        ds.file_meta = FileMetaDataset()
+        ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds.file_meta.MediaStorageSOPClassUID = CTImageStorage
+        ds.SOPClassUID, ds.SOPInstanceUID = CTImageStorage, generate_uid()
+        ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+        ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.FrameOfReferenceUID = study, series, frame
+        ds.PatientID, ds.PatientName, ds.StudyDate, ds.StudyTime = "TEST", "Test^Synthetic", "20261201", "120000"
+        ds.Modality, ds.SeriesNumber, ds.InstanceNumber = "CT", 1, k + 1
+        ds.ImageOrientationPatient, ds.ImagePositionPatient = [1, 0, 0, 0, 1, 0], [0, 0, 5.0 * k]
+        ds.PixelSpacing, ds.SliceThickness = [1.0, 1.0], 5.0
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.Rows = ds.Columns = 16
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 1
+        ds.RescaleIntercept, ds.RescaleSlope = 0, 1
+        ds.PixelData = np.full((16, 16), 40, np.int16).tobytes()
+        pydicom.dcmwrite(f"{directory}/ct{k}.dcm", ds, enforce_file_format=True)
+    return series
+
+
 class ICHTriageTest(ScriptedLoadableModuleTest):
     """Self-test, runs in the GUI (Reload and Test) or headless (--testing --no-main-window).
 
@@ -735,6 +781,7 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_WidgetStudyWithoutAiResult,
             self.test_WorklistWithTriageApi,
             self.test_EventsUpdateTheWorklist,
+            self.test_AiSegNeverRenderedWhileLoading,
         ):
             self.setUp()
             try:
@@ -876,6 +923,60 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             server.server_close()
         self.assertEqual(widget.ui.aiStatusLabel.text, "No AI result yet.")
         self.assertFalse(widget.ui.showMaskButton.enabled)
+
+    def test_AiSegNeverRenderedWhileLoading(self):
+        self.delayDisplay("Loading the AI SEG never lets a view render it before the radiologist asks")
+        import os
+        import tempfile
+
+        import numpy as np
+        import pydicom
+        from DICOMLib import DICOMUtils
+        from DICOMSegmentationPlugin import DICOMSegmentationExporter
+
+        with DICOMUtils.TemporaryDICOMDatabase():
+            ctDir, segDir = tempfile.mkdtemp(), tempfile.mkdtemp()
+            ctSeries = _writeSyntheticCt(ctDir)
+            DICOMUtils.importDicom(ctDir)
+            ct = slicer.mrmlScene.GetNodeByID(DICOMUtils.loadSeriesByUID([ctSeries])[0])
+            slicer.util.setSliceViewerLayers(background=ct, foreground=None, label=None, fit=True)
+            mask = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
+            mask.SetReferenceImageGeometryParameterFromVolumeNode(ct)
+            segmentId = mask.GetSegmentation().AddEmptySegment("Hemorrhage")
+            array = np.zeros(slicer.util.arrayFromVolume(ct).shape, np.uint8)
+            array[1:3, 4:10, 4:10] = 1
+            slicer.util.updateSegmentBinaryLabelmapFromArray(array, mask, segmentId, ct)
+            exporter = DICOMSegmentationExporter(mask)
+            exporter.export(segDir, "seg.dcm", {"SeriesNumber": "900"})
+            exporter.cleanup()
+            slicer.mrmlScene.RemoveNode(mask)
+            DICOMUtils.importDicom(segDir)
+            segSeries = str(pydicom.dcmread(os.path.join(segDir, "seg.dcm")).SeriesInstanceUID)
+
+            layoutManager = slicer.app.layoutManager()
+            if layoutManager is None:
+                self.skipTest("needs the slice views of the main window")
+            renderWindows = [layoutManager.sliceWidget(name).sliceView().renderWindow()
+                             for name in layoutManager.sliceViewNames()]
+            compositeNodes = slicer.util.getNodesByClass("vtkMRMLSliceCompositeNode")
+            shownInARender = []
+
+            def onRender(*_):
+                if any(node.GetLabelVolumeID() for node in compositeNodes):
+                    shownInARender.append("label layer")
+                if any(d.GetVisibility() for d in slicer.util.getNodesByClass("vtkMRMLSegmentationDisplayNode")):
+                    shownInARender.append("segmentation")
+
+            observers = [(w, w.AddObserver(vtk.vtkCommand.EndEvent, onRender)) for w in renderWindows]
+            try:
+                segmentation = ICHTriageLogic().loadAiSegmentation(segSeries)
+                slicer.util.forceRenderAllViews()
+            finally:
+                for window, tag in observers:
+                    window.RemoveObserver(tag)
+
+        self.assertFalse(segmentation.GetDisplayNode().GetVisibility())
+        self.assertEqual(shownInARender, [])
 
     def test_WorklistWithTriageApi(self):
         self.delayDisplay("Worklist with the AI state, AI paused, and Confirm")
