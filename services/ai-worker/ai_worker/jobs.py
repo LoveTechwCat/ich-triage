@@ -39,17 +39,25 @@ class Jobs:
         self.conn = conn
 
     def register(self, kind, series_uid, orthanc_id, study_uid, accession, study_datetime, received_at):
-        """Create the job of a newly received series. A series received again after it ended starts over."""
+        """Create the job of a newly received series.
+
+        A finished job starts over only when Orthanc holds the series under a new ID (it was deleted, then received
+        again). The same NewSeries read twice (a restart before the cursor was saved, a second intake) changes nothing.
+        """
         job = self.conn.execute(
             """INSERT INTO jobs AS j (kind, series_instance_uid, orthanc_series_id, study_instance_uid,
                                       accession_number, study_datetime, received_at)
                VALUES (%s, %s, %s, %s, %s, %s, coalesce(%s, now()))
                ON CONFLICT (series_instance_uid) DO UPDATE SET
                    orthanc_series_id = EXCLUDED.orthanc_series_id,
-                   state = CASE WHEN j.state IN ('DONE', 'FAILED', 'SKIPPED') THEN 'QUEUED' ELSE j.state END,
-                   ready_at = CASE WHEN j.state IN ('DONE', 'FAILED', 'SKIPPED') THEN NULL ELSE j.ready_at END,
-                   attempts = CASE WHEN j.state IN ('DONE', 'FAILED', 'SKIPPED') THEN 0 ELSE j.attempts END,
-                   error = NULL, updated_at = now()
+                   state = CASE WHEN j.state IN ('DONE', 'FAILED', 'SKIPPED')
+                                 AND j.orthanc_series_id <> EXCLUDED.orthanc_series_id THEN 'QUEUED' ELSE j.state END,
+                   ready_at = CASE WHEN j.state IN ('DONE', 'FAILED', 'SKIPPED')
+                                    AND j.orthanc_series_id <> EXCLUDED.orthanc_series_id THEN NULL ELSE j.ready_at END,
+                   attempts = CASE WHEN j.state IN ('DONE', 'FAILED', 'SKIPPED')
+                                    AND j.orthanc_series_id <> EXCLUDED.orthanc_series_id THEN 0 ELSE j.attempts END,
+                   error = CASE WHEN j.orthanc_series_id <> EXCLUDED.orthanc_series_id THEN NULL ELSE j.error END,
+                   updated_at = CASE WHEN j.orthanc_series_id <> EXCLUDED.orthanc_series_id THEN now() ELSE j.updated_at END
                RETURNING *""",
             (kind, series_uid, orthanc_id, study_uid, accession, study_datetime, received_at)).fetchone()
         notify(self.conn, job)

@@ -75,6 +75,22 @@ def test_a_finished_series_received_again_runs_again(store):
     assert store.claim(60, True) is not None
 
 
+def test_a_new_series_read_again_leaves_a_finished_job_alone(store):
+    register(store)
+    store.mark_ready("s1.2.3", None)
+    store.finish(store.claim(60, True), "DONE", finding="NEGATIVE")
+    job = register(store)
+    assert (job["state"], job["finding"]) == ("DONE", "NEGATIVE")
+
+
+def test_a_series_deleted_then_received_again_starts_over(store):
+    register(store)
+    store.mark_ready("s1.2.3", None)
+    store.finish(store.claim(60, True), "DONE")
+    job = store.register("AI", "1.2.3", "s-new-id", "9.9", "ACC1", None, datetime.now(timezone.utc))
+    assert (job["state"], job["ready_at"], job["attempts"]) == ("QUEUED", None, 0)
+
+
 def test_changes_are_announced_for_ai_jobs_only(store, database_url):
     with jobs.connect(database_url) as listener:
         listener.execute(f"LISTEN {jobs.CHANNEL}")
