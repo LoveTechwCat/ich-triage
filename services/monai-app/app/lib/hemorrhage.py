@@ -63,6 +63,10 @@ class HemorrhageInfer(BasicInferTask):
     def is_valid(self):
         return self.get_path() is not None
 
+    def info(self):
+        """GET /info/ lists only valid models; the AI worker reads the version there for its health report."""
+        return {**super().info(), "version": self._version()}
+
     def pre_transforms(self, data=None):
         return load_transforms("image", "bilinear")
 

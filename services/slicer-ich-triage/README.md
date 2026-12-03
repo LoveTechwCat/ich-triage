@@ -40,7 +40,7 @@ Planned:
 
 Qt widgets are updated only from the main thread: a background thread reads the event stream into a queue, and a 1 s `qt.QTimer` drains it. The other calls are synchronous: "Check connection" and "Refresh" block the panel for at most 5 s each, and "Open study" until the CT series is downloaded and loaded (Slicer shows a progress dialog). Opening a study clears the scene, so one study is open at a time.
 
-Until the real Triage API exists (work item A6), [`tools/fake_triage_api.py`](../../tools/fake_triage_api.py) serves the same API; the self-test and the pytest suite use it.
+The real Triage API is [`services/triage-api`](../triage-api). The self-test and the pytest suite use [`tools/fake_triage_api.py`](../../tools/fake_triage_api.py), which serves the same API without a database.
 
 "Open study" writes the time it took to the panel and to the Python log, split into search, download and load, for the viewer PoC. The log holds no patient data or UIDs.
 
@@ -91,7 +91,7 @@ Annotation PCs (research room, VLAN 45) use Slicer with the MONAILabel extension
 3. Click **Restart** when asked. The module appears under **Active Learning → MONAI Label**.
 4. In the MONAI Label module, set the research server address (port 8000 in staging, [`deploy/staging/research`](../../deploy/staging/research)).
 
-The Extensions Manager builds MONAILabel from the `main` branch of Project-MONAI/MONAILabel for each Slicer release, so its version is not pinned; the team's app pins `monailabel==0.8.8` ([`deploy/staging/monai`](../../deploy/staging/monai)). In staging the research server has no login yet, so use test data only; the design turns on MONAI Label authentication through Keycloak before any real data.
+The Extensions Manager builds MONAILabel from the `main` branch of Project-MONAI/MONAILabel for each Slicer release, so its version is not pinned; the team's app pins `monailabel==0.8.8` ([`services/monai-app`](../monai-app)). In staging the research server has no login yet, so use test data only; the design turns on MONAI Label authentication through Keycloak before any real data.
 
 ## Run in development
 

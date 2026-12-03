@@ -1,0 +1,592 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ICH Triage API",
+    "description": "AI state for the radiologist's worklist (implementation plan, section 2.5). A PACS study with no record here was never received by the AI. FAILED and SKIPPED mean no AI result, never a negative study.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "summary": "Health",
+        "operationId": "health_api_v1_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studies": {
+      "get": {
+        "summary": "Studies",
+        "description": "Studies the AI received, newest first.",
+        "operationId": "studies_api_v1_studies_get",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only studies whose AI record or review changed at or after this time",
+              "title": "Since"
+            },
+            "description": "Only studies whose AI record or review changed at or after this time"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StudyResult"
+                  },
+                  "title": "Response Studies Api V1 Studies Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studies/{studyUid}": {
+      "get": {
+        "summary": "Study",
+        "operationId": "study_api_v1_studies__studyUid__get",
+        "parameters": [
+          {
+            "name": "studyUid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9.]{1,64}$",
+              "title": "Studyuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The AI never received this study"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/studies/{studyUid}/review": {
+      "post": {
+        "summary": "Review",
+        "description": "Record the radiologist's decision on the AI result. CORRECTED names the fix SEG series.",
+        "operationId": "review_api_v1_studies__studyUid__review_post",
+        "parameters": [
+          {
+            "name": "studyUid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9.]{1,64}$",
+              "title": "Studyuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The AI never received this study"
+          },
+          "409": {
+            "description": "The study has no AI result to review yet"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "summary": "Events",
+        "operationId": "events_api_v1_events_get",
+        "responses": {
+          "200": {
+            "description": "Server-Sent Events. `result`: a StudyResult that just reached DONE. `state`: a StudyResult whose state or review changed. `heartbeat`: the health body, on connect and every 15 s.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Decision": {
+        "type": "string",
+        "enum": [
+          "CONFIRMED",
+          "REJECTED",
+          "CORRECTED"
+        ],
+        "title": "Decision"
+      },
+      "Finding": {
+        "type": "string",
+        "enum": [
+          "POSITIVE",
+          "NEGATIVE"
+        ],
+        "title": "Finding"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "Health": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "ok when the worker and the inference server are up, otherwise degraded or down"
+          },
+          "worker": {
+            "$ref": "#/components/schemas/Up"
+          },
+          "inference": {
+            "$ref": "#/components/schemas/Up"
+          },
+          "modelVersion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modelversion",
+            "description": "Model the inference server uses now"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "worker",
+          "inference",
+          "modelVersion"
+        ],
+        "title": "Health"
+      },
+      "Priority": {
+        "type": "string",
+        "enum": [
+          "URGENT",
+          "ROUTINE"
+        ],
+        "title": "Priority"
+      },
+      "Review": {
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "reader": {
+            "type": "string",
+            "title": "Reader"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "decision",
+          "reader",
+          "at"
+        ],
+        "title": "Review"
+      },
+      "ReviewRequest": {
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "reader": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Reader"
+          },
+          "fixSeriesUid": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[0-9.]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixseriesuid"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          }
+        },
+        "type": "object",
+        "required": [
+          "decision",
+          "reader"
+        ],
+        "title": "ReviewRequest"
+      },
+      "State": {
+        "type": "string",
+        "enum": [
+          "QUEUED",
+          "RUNNING",
+          "DONE",
+          "FAILED",
+          "SKIPPED"
+        ],
+        "title": "State"
+      },
+      "StudyResult": {
+        "properties": {
+          "studyInstanceUid": {
+            "type": "string",
+            "title": "Studyinstanceuid"
+          },
+          "seriesInstanceUid": {
+            "type": "string",
+            "title": "Seriesinstanceuid",
+            "description": "The CT series the state and result belong to"
+          },
+          "accessionNumber": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accessionnumber"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          },
+          "finding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Finding"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set only when state is DONE"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "URGENT when POSITIVE, ROUTINE when NEGATIVE"
+          },
+          "totalVolumeMl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Totalvolumeml"
+          },
+          "volumesMl": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volumesml",
+            "description": "Volume per subtype, keyed by short code (HEMORRHAGE, IVH, IPH, SAH, EDH, SDH)"
+          },
+          "modelVersion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modelversion"
+          },
+          "segSeriesInstanceUid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segseriesinstanceuid",
+            "description": "AI SEG series; null when the study is negative"
+          },
+          "srSeriesInstanceUid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Srseriesinstanceuid"
+          },
+          "receivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Receivedat"
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Reason for SKIPPED or FAILED, or the last failed attempt; no patient data"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Review"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "studyInstanceUid",
+          "seriesInstanceUid",
+          "accessionNumber",
+          "state",
+          "finding",
+          "priority",
+          "totalVolumeMl",
+          "volumesMl",
+          "modelVersion",
+          "segSeriesInstanceUid",
+          "srSeriesInstanceUid",
+          "receivedAt",
+          "finishedAt",
+          "error",
+          "review"
+        ],
+        "title": "StudyResult"
+      },
+      "Up": {
+        "type": "string",
+        "enum": [
+          "up",
+          "down"
+        ],
+        "title": "Up"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

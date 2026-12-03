@@ -1,0 +1,6 @@
+FROM python:3.12-slim
+RUN pip install --no-cache-dir --root-user-action=ignore numpy==2.5.5 nibabel==5.5.0
+COPY mock_ai.py /usr/local/bin/
+USER nobody
+ENTRYPOINT ["python", "/usr/local/bin/mock_ai.py"]
+CMD ["--dataset", "/data"]

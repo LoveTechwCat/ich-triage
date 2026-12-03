@@ -2,30 +2,50 @@
 
 ## Purpose
 
-Serves the radiologist's worklist with AI state: the PACS study list merged with AI results, ordered so that unconfirmed positive studies come first. Records the radiologist's confirm or reject decision and pushes live events to the viewer.
+Gives the ICH Triage module in 3D Slicer the AI state of each study, so the worklist can put suspected hemorrhages first, and records the radiologist's decision on the AI result. It reads the job table the [AI worker](../ai-worker) writes and pushes changes as Server-Sent Events.
 
 ## Architecture block
 
-AI results database and priority flag, used by the clinical viewer (3D Slicer with the ICH Triage module). Design: [Flow 2](https://jikei25.github.io/ich-architecture/index.html#flow-triage), [viewer requirements (D10)](https://jikei25.github.io/ich-architecture/decisions.html#d10), [what the Slicer module needs](https://jikei25.github.io/ich-architecture/slicer.html#module).
+AI results database and priority flag, used by the clinical viewer. Design: [Flow 2](https://jikei25.github.io/ich-architecture/index.html#flow-triage), [viewer requirements (D10)](https://jikei25.github.io/ich-architecture/decisions.html#d10), [what the Slicer module needs](https://jikei25.github.io/ich-architecture/slicer.html#module). Contract with the Clinical side: implementation plan, section 2.5 (work item A6; built by the AI side, decision 7.1).
 
 ## Interfaces
 
-To be designed. The API must cover:
+Base URL `http://<GATEWAY_HOST>:8090/api/v1`. The published contract is [`openapi.json`](openapi.json); a test fails when it no longer matches the code (regenerate with `python -m triage_api openapi > openapi.json`).
 
-- the study list with AI state and priority;
-- one study: AI state, volume, model version;
-- the radiologist's decision: confirmed or rejected;
-- live events to the viewer: a new AI result, AI service status.
+| Method and path | Returns |
+|---|---|
+| `GET /health` | `{status, worker, inference, modelVersion}`; 503 with status `down` when the database cannot be reached |
+| `GET /studies?since=<ISO time>&limit=` | StudyResult list, newest first; `since` keeps studies whose AI record or review changed at or after that time; `limit` 1–500, default 100 |
+| `GET /studies/{studyUid}` | One StudyResult; 404 when the AI never received the study |
+| `POST /studies/{studyUid}/review` | Body `{decision, reader, fixSeriesUid?, comment?}`; returns the StudyResult. 404 as above, 409 unless the state is DONE, 422 when `fixSeriesUid` is missing with CORRECTED or given with another decision |
+| `GET /events` | SSE: `result` (a StudyResult that reached DONE), `state` (a StudyResult whose state or review changed), `heartbeat` (the health body, on connect and every 15 s) |
 
-AI states: not run, running, done and awaiting confirmation, no result. None of them may look like a negative study.
+StudyResult fields are those of plan 2.5. Rules the API applies:
+
+- `finding`, `priority`, volumes, model version and series UIDs are set only when the state is DONE; `priority` is URGENT for POSITIVE and ROUTINE for NEGATIVE. FAILED and SKIPPED carry the reason in `error` and never a finding.
+- A study with several series is represented by one of them: a POSITIVE result first, then a series still QUEUED or RUNNING, then a NEGATIVE result, then FAILED, then SKIPPED. `seriesInstanceUid` names that series.
+- `review` is the latest review; every review is kept.
+- Health: the worker is `up` when it reported in the last 30 s; the inference server is `up` when the worker could read the model version from it.
+- No patient names or IDs: only UIDs and accession numbers. No authentication yet (Keycloak is out of scope); restrict the port to the reading VLAN.
+
+## Settings
+
+`DATABASE_URL` (`postgresql://triage_api:...@host:5432/ai`, role with read access to the jobs and insert on reviews), `PORT` (8090), `HEARTBEAT_SECONDS` (15), `WORKER_STALE_SECONDS` (30).
+
+## Tests
+
+```bash
+cd services/triage-api
+python -m pip install ".[test]"
+TEST_DATABASE_URL=postgresql://postgres:test@localhost:5432/test python -m pytest
+```
+
+The tests create the AI worker's [`schema.sql`](../ai-worker/ai_worker/schema.sql) in that database (wiped first), write jobs as the worker does, and read the event stream from the app on a real port.
 
 ## Status
 
-Not started. The API is outlined in the design (Slicer + MONAI, section 3) and in the plan (section 2.5). Until it exists, `tools/fake_triage_api.py` serves the same API from memory, and the Slicer module's client (`services/slicer-ich-triage/ICHTriage/ICHTriageLib/triageapi.py`) is tested against it.
+Implemented to plan 2.5, run by [`deploy/staging/gateway`](../../deploy/staging/gateway). Checked on 2026-12-02 end to end with the AI worker and the mock AI: health, study list, and `result`, `state` and `heartbeat` events. The Slicer module's client ([`ICHTriageLib/triageapi.py`](../slicer-ich-triage/ICHTriage/ICHTriageLib/triageapi.py)) follows the same API, including the 503 health answer; it is tested against [`tools/fake_triage_api.py`](../../tools/fake_triage_api.py), not yet against this service.
 
 ## Next steps
 
-- Write the OpenAPI file from the outline in [Slicer + MONAI, section 3](https://jikei25.github.io/ich-architecture/slicer.html#module) (added in jikei25/ich-architecture#13): study results, review, Server-Sent Events with a 15 s heartbeat.
-- Implement it here with tests.
-- Store results in PostgreSQL.
-- Check the OIDC token on every request.
+- Check the OIDC token on every request once Keycloak is in scope.

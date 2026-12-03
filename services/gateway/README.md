@@ -2,28 +2,36 @@
 
 ## Purpose
 
-The only AI-side system that talks to the PACS. It receives the series the PACS pushes, keeps a working copy for the AI, de-identifies copies for research (fail-closed), serves them over DICOMweb, and sends AI results back to the PACS.
+The only AI-side system that talks DICOM to the PACS. It receives the CT series and radiologist fixes the PACS pushes, keeps a working copy for the [AI worker](../ai-worker), de-identifies copies for research on the worker's request, and sends AI results back to the PACS.
 
 ## Architecture block
 
-AI inference layer, VLAN 30. Runs as N+1 active-active nodes sharing one PostgreSQL index and SeaweedFS storage. Design: [gateway (D2)](https://jikei25.github.io/ich-architecture/decisions.html#d2), [Flow 2](https://jikei25.github.io/ich-architecture/index.html#flow-triage).
+AI inference layer, VLAN 30. Runs as N+1 active-active nodes sharing one PostgreSQL index and SeaweedFS storage. Design: [gateway (D2)](https://jikei25.github.io/ich-architecture/decisions.html#d2), [Flow 2](https://jikei25.github.io/ich-architecture/index.html#flow-triage). Contract with the Clinical side: implementation plan, sections 2.1, 2.2 and 2.4.
 
 ## Interfaces
 
 | Direction | Protocol | Content |
 |---|---|---|
-| In from PACS | DICOM C-STORE, port 4242 | Selected CT series (export rule, retried by the PACS) |
-| Out to AI worker | Stable-series event, DICOMweb (WADO-RS), port 8042 | Series for inference |
-| In from AI worker | DICOMweb STOW-RS | DICOM SEG + SR |
-| Out to PACS | DICOM C-STORE to AE `AI_RESULTS`, port 11113 | AI results only |
-| Out to research | DICOMweb, de-identified copies only | Images for the research MONAI Label server; SEG labels back |
+| In from PACS | DICOM C-STORE, port 4242, called AE `ORTHANC`, calling AE `DCM4CHEE` only | CT series (export rule `CT series to gateway`), radiologist fix SEGs (`Radiologist fix to gateway`) |
+| Out to PACS | DICOM C-STORE, calling AE `ORTHANC`, called AE `AI_RESULTS`, port 11113 | AI SEG and SR only |
+| AI worker | REST, port 8042, user `ai` | Change log, series, anonymize, store, send |
 | Storage | PostgreSQL (index), S3 on SeaweedFS (files) | |
+
+## Intake policy
+
+[`orthanc.json`](orthanc.json), added to the `orthancteam/orthanc` image; the compose file adds the addresses and secrets:
+
+- `DicomAlwaysAllowStore: false`: only a modality declared with `AllowStore` may store. The compose file declares `dcm4chee` (AE `DCM4CHEE`) as the only one; `pacs` (AE `AI_RESULTS`) may not. Both point at PACS port 11113, so no call from the gateway can reach port 11112. The calling AE is not tied to an address (`DicomCheckModalityHost` stays off, because in the one-host setup the PACS arrives through the Docker bridge): the network rules of VLAN 30 do that.
+- `AcceptedTransferSyntaxes`: Implicit and Explicit VR Little Endian only (plan 2.2).
+- `StableAge: 10`: a series is stable 10 s after its last instance.
+- `OverwriteInstances: true`: a series the PACS sends again replaces the copy, which makes the worker run it again.
+
+Checked on 2026-12-02 with Orthanc 26.9.1: the JSON file and the environment settings merge, an association from AE `INTRUDER` is refused, and `DCM4CHEE` stores.
 
 ## Status
 
-Code in [`deploy/staging/gateway/`](../../deploy/staging/gateway): Orthanc 26.9.1 image, `plugin/ai_bridge.py` (the AI worker in staging, see [`../ai-worker`](../ai-worker)), `plugin/nifti_bridge.py` and its self-test.
+Image and intake policy here; run by [`deploy/staging/gateway`](../../deploy/staging/gateway). The Python plugins of the first staging version are replaced by the AI worker, a separate service.
 
 ## Next steps
 
-- Move the gateway image and plugins from `deploy/staging/gateway` into this folder.
-- Add the fail-closed de-identification plugin step and its tests.
+- Second gateway node and the PostgreSQL index shared between nodes (HA is out of scope of the current plan).

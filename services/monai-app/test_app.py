@@ -1,7 +1,8 @@
 """Self-checks of the MONAI Label app, run in its image:
 
-docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD/monai/test_app.py:/test_app.py:ro" --entrypoint python \
-  medical-ai/monai-label:0.8.8 /test_app.py
+docker build -t medical-ai/monai-label:0.8.8 services/monai-app
+docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD/services/monai-app/test_app.py:/test_app.py:ro" \
+  --entrypoint python medical-ai/monai-label:0.8.8 /test_app.py
 """
 import os
 import sys
@@ -35,6 +36,7 @@ def test_mask_keeps_the_input_grid():
         assert mask.get_data_dtype() == np.uint8
         assert set(np.unique(np.asanyarray(mask.dataobj))) <= {0, 1}
         assert mask.header["descrip"].item().decode() == "hemorrhage v-test"
+        assert task.info()["version"] == "v-test"
 
 
 def test_registry_serves_only_the_approved_version():

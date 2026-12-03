@@ -1,0 +1,78 @@
+name: AI inference
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ai-worker:
+    name: ai-worker (pytest)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/test
+    defaults:
+      run:
+        working-directory: services/ai-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ".[test]"
+      - run: python -m pytest
+
+  triage-api:
+    name: triage-api (pytest)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/test
+    defaults:
+      run:
+        working-directory: services/triage-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ".[test]"
+      - run: python -m pytest
+
+  monai-app:
+    name: monai-app (self-test in its image)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t medical-ai/monai-label:0.8.8 services/monai-app
+      - run: >-
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD/services/monai-app/test_app.py:/test_app.py:ro"
+          --entrypoint python medical-ai/monai-label:0.8.8 /test_app.py
+
+  images:
+    name: gateway, worker, API and mock AI images build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build services/gateway
+      - run: docker build services/ai-worker
+      - run: docker build services/triage-api
+      - run: docker build -f tools/Dockerfile.mock-ai tools

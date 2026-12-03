@@ -26,7 +26,7 @@ services:
   # MONAI Label research server: hemorrhage_dev for 3D Slicer (MONAILabel extension), active learning and training.
   # Its cache holds downloaded copies only and can be deleted at any time.
   monai:
-    build: ../monai
+    build: ../../../services/monai-app
     image: medical-ai/monai-label:0.8.8
     restart: unless-stopped
     depends_on: [orthanc]

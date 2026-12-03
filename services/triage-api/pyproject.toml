@@ -1,0 +1,28 @@
+[project]
+name = "triage-api"
+version = "0.1.0"
+description = "ICH Triage API: AI state per study for the worklist, radiologist reviews, live events"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.165.0",
+    "psycopg[binary]==3.3.9",
+    "psycopg-pool==3.3.3",
+    "uvicorn==0.55.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0", "httpx==0.29.0"]
+
+[project.scripts]
+triage-api = "triage_api.__main__:main"
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["triage_api"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

@@ -9,7 +9,7 @@ Simulators and data loaders for testing without hospital systems:
 | CT-ICH preparation | Patient data | Unpacks and checks the CT-ICH (PhysioNet) zip; lists the cases of the clinical or research set |
 | NIfTI loader | CT scanner | Loads CT-ICH volumes into the PACS as DICOM, one after another with `--interval` |
 | Mock AI | MONAI server | Returns the ground-truth mask of a known volume, to check geometry end to end |
-| Fake Triage API | AI results service (work item A6) | Serves the Triage API from memory; results, pauses and heartbeats are played by hand |
+| Fake Triage API | AI results service | Serves the Triage API from memory; results, pauses and heartbeats are played by hand |
 | HIS simulator | HIS/RIS | Sends HL7 ORM orders to the PACS worklist |
 | Synthetic CT | Patient data | Generates head CTs, with or without a 72 HU lesion |
 
@@ -37,7 +37,7 @@ python -m pytest
 
 ## Fake Triage API
 
-[`fake_triage_api.py`](fake_triage_api.py) serves the Triage API of the plan (section 2.5) so the Slicer worklist can be built before the real service exists. It holds results in memory and adds three endpoints for tests and demos:
+[`fake_triage_api.py`](fake_triage_api.py) serves the Triage API of the plan (section 2.5) without the real service ([`services/triage-api`](../services/triage-api)) and its job database, for the Slicer module's tests and for demos. It holds results in memory and adds three endpoints for tests and demos:
 
 - `POST /fake/studies` with a StudyResult, or part of one with its `studyInstanceUid`: stores or merges it and sends a `result` event (state DONE) or a `state` event to every open `/api/v1/events` stream.
 - `POST /fake/pause` stops the heartbeats and reports the worker down, so the module shows "AI paused"; `POST /fake/resume` restarts them.
@@ -52,10 +52,11 @@ Standard library only. It checks the shape of what it is given (states, findings
 ## Status
 
 - CT-ICH preparation: `ctich_prepare.py` and `ctich_split.csv` here.
-- NIfTI loader and mock AI: [`deploy/staging/tools/load_nifti.py`](../deploy/staging/tools/load_nifti.py) and [`mock_ai.py`](../deploy/staging/tools/mock_ai.py), built into the staging tools image. The mock AI already answers the MONAI Label `/infer` call, so the AI worker switches between it and MONAI with `AI_SEGMENT_URL` alone.
-- Fake Triage API: `fake_triage_api.py` here, until the real service (`services/triage-api`) exists.
+- NIfTI loader: [`deploy/staging/tools/load_nifti.py`](../deploy/staging/tools/load_nifti.py).
+- Mock AI: [`mock_ai.py`](mock_ai.py), image [`Dockerfile.mock-ai`](Dockerfile.mock-ai), started by the staging gateway project with `AI_PROFILE=mock`. It answers the MONAI Label calls the AI worker makes (`POST /infer/hemorrhage_approved`, `GET /info/`, version `mock-ground-truth`), so `AI_SEGMENT_URL` alone switches between it and MONAI. Its test runs with the AI worker's suite.
+- Fake Triage API: `fake_triage_api.py` here. The real service is [`services/triage-api`](../services/triage-api); the fake stays for the Slicer module's tests and for demos without the job database.
 - HIS simulator, synthetic CT: not started.
 
 ## Next steps
 
-- Move the NIfTI loader and the mock AI here, as one Python package with a small CLI, and keep the staging image building from it.
+- Move the NIfTI loader here, and write the other tools, as one Python package with a small CLI, and keep the staging image building from it.
