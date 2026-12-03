@@ -1,0 +1,7 @@
+# Data in a Docker volume instead of a bind mount: PostgreSQL refuses a data directory on an NTFS bind mount.
+services:
+  postgresql:
+    volumes: !override
+      - pgdata:/var/lib/postgresql/data
+volumes:
+  pgdata:

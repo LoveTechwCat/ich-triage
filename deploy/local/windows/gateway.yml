@@ -1,0 +1,6 @@
+services:
+  orthanc:
+    volumes: !override
+      - orthancdb:/var/lib/orthanc/db
+volumes:
+  orthancdb:
