@@ -17,6 +17,7 @@ from conftest import SHAPE, settings
 from fakes import FakeInference, FakeOrthanc
 
 KEY = "k" * 64
+AI_SEG_UID = "1.2.826.0.1.3680043.8.498.1"
 
 
 @pytest.fixture(autouse=True)
@@ -155,7 +156,7 @@ def radiologist_fix(ct, mask_slices, slicer_export=False):
         series_instance_uid=hd.UID(), series_number=950, sop_instance_uid=hd.UID(), instance_number=1,
         manufacturer="ich-triage-slicer", manufacturer_model_name="ICH Triage", software_versions="0.1",
         device_serial_number="pc-1", series_description="Radiologist correction",
-        content_label="RADIOLOGIST_FIX", content_description="Correction of 1.2.3", content_creator_name="Doe^Jane",
+        content_label="RADIOLOGIST_FIX", content_description=AI_SEG_UID, content_creator_name="Doe^Jane",
     )
     if slicer_export:
         for frame in seg.PerFrameFunctionalGroupsSequence:
@@ -188,6 +189,7 @@ def test_a_radiologist_fix_reaches_research_unreviewed_and_lined_up_with_its_ct(
     copy = research.datasets(seg_id)[0]
     assert copy.SeriesInstanceUID == pseudonym_uid(fix.SeriesInstanceUID, KEY.encode())
     assert copy.SegmentSequence[0].SegmentAlgorithmType == "MANUAL"
+    assert copy.ContentDescription == pseudonym_uid(AI_SEG_UID, KEY.encode())
     key = KEY.encode()
     expected = {pseudonym_uid(ordered[k].SOPInstanceUID, key) for k in (3, 7)}
     frames = {f.DerivationImageSequence[0].SourceImageSequence[0].ReferencedSOPInstanceUID: n

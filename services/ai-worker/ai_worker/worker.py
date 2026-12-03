@@ -174,7 +174,7 @@ class Worker:
             device_serial_number="slicer",
             series_description="Radiologist correction",
             content_label="RADIOLOGIST_FIX",
-            content_description="Radiologist correction",
+            content_description=corrected_ai_seg(fix, key),
             content_creator_name=reader + "^",
         )
         version = store.model_version_of(ct_uid)
@@ -273,6 +273,15 @@ class Worker:
                  self.config.ai_segment_url, self.config.research_url or "off")
         while not self.stop.is_set():
             self.stop.wait(1)
+
+
+def corrected_ai_seg(fix, key):
+    """The fix names the AI SEG it corrects in Content Description (plan 2.4); the copy keeps it, keyed-hashed, so
+    fixes of the same AI result stay together and only the key holder can find that SEG in the PACS."""
+    uid = str(fix.get("ContentDescription", "") or "").strip()
+    if uid and len(uid) <= 64 and all(part.isdigit() for part in uid.split(".")):
+        return pseudonym_uid(uid, key)
+    return "Radiologist correction"
 
 
 def fix_frames(fix, ordered):
