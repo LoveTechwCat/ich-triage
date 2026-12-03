@@ -1,0 +1,14 @@
+services:
+  ldap:
+    volumes: !override
+      - ldapdata:/var/lib/openldap/openldap-data
+      - ldapconfig:/etc/openldap/slapd.d
+  arc:
+    volumes: !override
+      - wildfly:/opt/wildfly/standalone
+      - arcstorage:/storage
+volumes:
+  ldapdata:
+  ldapconfig:
+  wildfly:
+  arcstorage:

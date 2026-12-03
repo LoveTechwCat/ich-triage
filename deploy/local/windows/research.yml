@@ -1,0 +1,6 @@
+services:
+  orthanc:
+    volumes: !override
+      - researchdb:/var/lib/orthanc/db
+volumes:
+  researchdb:

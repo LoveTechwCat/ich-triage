@@ -1,0 +1,7 @@
+services:
+  seaweedfs:
+    volumes: !override
+      - swdata:/data
+      - ./seaweedfs:/config:ro
+volumes:
+  swdata:
