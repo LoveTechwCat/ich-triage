@@ -1,10 +1,12 @@
-# Local stack on one Windows machine
+# Local stack on one machine
 
 ## Purpose
 
-Run the whole system on one Windows PC with Docker Desktop, for development and demos: PACS (dcm4chee), gateway (Orthanc, AI worker, Triage API, mock AI), research Orthanc, and 3D Slicer with the ICH Triage module. CT-ICH volumes take the place of a CT scanner.
+Run the whole system on one PC, Windows with Docker Desktop or Linux with Docker Engine, for development and demos: PACS (dcm4chee), gateway (Orthanc, AI worker, Triage API, mock AI), research Orthanc, and 3D Slicer with the ICH Triage module. CT-ICH volumes take the place of a CT scanner.
 
-It reuses the staging compose projects in [`deploy/staging`](../staging) unchanged. [`windows/`](windows) holds one override per project that keeps data in Docker volumes instead of bind mounts, because PostgreSQL refuses a data directory on an NTFS bind mount. [`ich.ps1`](ich.ps1) wraps the commands.
+It reuses the staging compose projects in [`deploy/staging`](../staging) unchanged. [`windows/`](windows) holds one override per project that keeps data in Docker volumes instead of bind mounts, because PostgreSQL refuses a data directory on an NTFS bind mount; Linux uses the same overrides. [`ich.ps1`](ich.ps1) (Windows) and [`ich.sh`](ich.sh) (Linux) wrap the commands.
+
+On Linux, Docker Engine cannot reach a port published on 127.0.0.1 through `host.docker.internal`, so the projects do not talk through the host. [`linux/`](linux) adds the containers that talk across projects to one Docker network, `medical-ai-local`, under the names `ich-database`, `ich-storage`, `ich-pacs`, `ich-gateway` and `ich-research`, and `ich.sh init` writes those names into `servers.env`. Ports are still published on 127.0.0.1 for Slicer and the browser.
 
 ## Interfaces
 
@@ -18,7 +20,7 @@ It reuses the staging compose projects in [`deploy/staging`](../staging) unchang
 
 Every port listens on 127.0.0.1 only. The AI is the mock AI, which answers with the CT-ICH ground-truth mask: say so in a demo.
 
-## Use
+## Use on Windows
 
 Needs Docker Desktop (about 8 GB of memory for its VM), Git for Windows (for `generate-env.sh`), Python 3.12 and 3D Slicer 5.12.4. Run from the repository root; if PowerShell refuses scripts, use `powershell -ExecutionPolicy Bypass -File .\deploy\local\ich.ps1 <command>`.
 
@@ -46,9 +48,25 @@ Then:
 
 Never run `docker compose down -v`: it deletes the volumes, that is the PACS data.
 
+## Use on Linux
+
+Needs Docker Engine with the Compose plugin (about 8 GB of free memory), Python 3 and, for the viewer, 3D Slicer 5.12.4 for Linux unpacked to `~/Slicer-5.12.4-linux-amd64` (or `SLICER_EXE`). Run from the repository root:
+
+```bash
+python3 tools/ctich_prepare.py extract --zip ~/Downloads/CT-ICH-PhysioNet.zip --out ~/data
+./deploy/local/ich.sh init --data-dir ~/data/CT-ICH-PhysioNet
+./deploy/local/ich.sh start
+./deploy/local/ich.sh load 070 054 081 --interval 30
+./deploy/local/ich.sh slicer
+```
+
+The commands are those of the Windows table, written `./deploy/local/ich.sh <command>`, with `--data-dir`, `--import-from` and `--interval` for the options. `test` needs `pytest` and `highdicom` in the Python it runs with.
+
 ## Status
 
-Checked on 2026-12-03 on Windows 11 with Docker Desktop 29.9: `init -ImportFrom`, `start` (rebuilding the gateway from `main`), `status`, `load` and `logs`; a loaded case came back from the AI as POSITIVE in about 30 s. The research MONAI Label server and the real `hemorrhage_approved` model are not part of this stack.
+Checked on 2026-12-03 on Windows 11 with Docker Desktop 29.9: `init -ImportFrom`, `start` (rebuilding the gateway from `main`), `status`, `load` and `logs`; a loaded case came back from the AI as POSITIVE in about 30 s.
+
+Checked on 2026-12-03 on Ubuntu (kernel 7.0) with Docker Engine 29.10 and Compose 5.8: `init`, `start`, `status`, `load`, `pause-ai`, `resume-ai` and `logs`. Cases 070 and 081 came back POSITIVE (30.7 and 40.9 mL) and 054 NEGATIVE, 20 to 25 s after the gateway received each series, with the SEG (series 900) and SR (series 901) in the PACS. With `RESEARCH_SELECT=all`, a case reached the research Orthanc de-identified (`ANON-` patient, `2.25.` UIDs). A study stored while the worker was stopped was analysed after `resume-ai`. With Slicer 5.12.4 for Linux, the module self-test passed (14 tests), and a scripted run of the module against this stack listed unconfirmed positive studies first, opened a study in 1.6 s with the AI mask hidden, asked once whether the study was read before showing the mask, stored a correction as series 950 (forwarded to the research Orthanc as `unreviewed`) and posted Confirm. The research MONAI Label server and the real `hemorrhage_approved` model are not part of this stack.
 
 ## Next steps
 

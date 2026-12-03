@@ -1,0 +1,14 @@
+services:
+  orthanc:
+    networks:
+      default: {}
+      local:
+        aliases: [ich-gateway]
+  ai-worker:
+    networks: [default, local]
+  triage-api:
+    networks: [default, local]
+networks:
+  local:
+    name: medical-ai-local
+    external: true

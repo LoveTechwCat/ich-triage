@@ -14,7 +14,7 @@ This repo holds code, deployment configs and runnable PoCs. The design (architec
 | [`services/triage-api`](services/triage-api) | AI results service: study list, review, live events | AI results / priority | Implemented to plan 2.5; [`openapi.json`](services/triage-api/openapi.json) published |
 | [`services/slicer-ich-triage`](services/slicer-ich-triage) | 3D Slicer module "ICH Triage" for radiologists | Clinical viewer | Viewer PoC steps 1 to 6: worklist with AI state, AI SEG and SR, review, late mask, AI paused, corrected mask to the PACS |
 | [`deploy/staging`](deploy/staging) | Five-server Docker Compose staging | All layers | Runs the whole path on test data; no HA, Keycloak, cloud backup or GPU |
-| [`deploy/local`](deploy/local) | One Windows machine with Docker Desktop: `ich.ps1` starts, loads, opens Slicer, stops | Dev, demo | Works with the mock AI |
+| [`deploy/local`](deploy/local) | One machine: `ich.ps1` (Windows, Docker Desktop) or `ich.sh` (Linux, Docker Engine) starts, loads, opens Slicer, stops | Dev, demo | Works with the mock AI on both |
 | [`tools`](tools) | CT-ICH preparation, data loader, mock AI, fake Triage API, simulators | Test support | CT-ICH preparation, mock AI and fake Triage API here; loader in `deploy/staging/tools`; simulators not started |
 
 ## Design references

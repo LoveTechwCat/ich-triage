@@ -1,0 +1,13 @@
+services:
+  seaweedfs:
+    networks:
+      default: {}
+      local:
+        aliases: [ich-storage]
+  # SeaweedFS advertises the address of one of its two networks; the setup job must be on both to reach it.
+  seaweedfs-setup:
+    networks: [default, local]
+networks:
+  local:
+    name: medical-ai-local
+    external: true
