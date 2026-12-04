@@ -1,0 +1,10 @@
+services:
+  arc:
+    networks:
+      default: {}
+      local:
+        aliases: [ich-pacs]
+networks:
+  local:
+    name: medical-ai-local
+    external: true

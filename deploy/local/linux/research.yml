@@ -1,0 +1,10 @@
+services:
+  orthanc:
+    networks:
+      default: {}
+      local:
+        aliases: [ich-research]
+networks:
+  local:
+    name: medical-ai-local
+    external: true

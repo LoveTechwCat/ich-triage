@@ -1,0 +1,11 @@
+# Containers of different projects reach each other on the shared network medical-ai-local, by alias.
+services:
+  postgresql:
+    networks:
+      default: {}
+      local:
+        aliases: [ich-database]
+networks:
+  local:
+    name: medical-ai-local
+    external: true

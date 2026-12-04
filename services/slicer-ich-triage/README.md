@@ -64,7 +64,9 @@ Confirm and Reject post the review with the name in Reader.
 
 ### Radiologist fix
 
-"Correct mask" copies the AI segmentation into a new "Radiologist correction" node and opens it in Segment Editor; the AI segmentation is hidden and never changed. "Save correction" exports it with Slicer's SEG exporter (dcmqi), then makes it the fix of the contract ([`contract.apply_fix_attributes`](ICHTriage/ICHTriageLib/contract.py)): new `2.25.` UIDs, series 950, Manufacturer `ich-triage-slicer` (the PACS export rule sends it to the gateway), Content Label `RADIOLOGIST_FIX`, the reader as Content Creator, and the corrected AI SEG's SOP Instance UID as Content Description. Segments that differ from the AI mask are marked MANUAL. It is stored over STOW-RS, then the review is posted as CORRECTED with the fix's series UID. An empty correction is refused: Reject says there is no hemorrhage.
+"Correct mask" copies the AI segmentation, or the saved correction when the study has one, into a new "Radiologist correction" node in a yellow of its own and opens it in Segment Editor; the source is hidden and never changed. A second click edits the same copy. "Save correction" exports it with Slicer's SEG exporter (dcmqi), then makes it the fix of the contract ([`contract.apply_fix_attributes`](ICHTriage/ICHTriageLib/contract.py)): new `2.25.` UIDs, series 950, Manufacturer `ich-triage-slicer` (the PACS export rule sends it to the gateway), Content Label `RADIOLOGIST_FIX`, the reader as Content Creator, and the corrected AI SEG's SOP Instance UID as Content Description. Segments that differ from the AI mask are marked MANUAL. It is stored over STOW-RS, then the review is posted as CORRECTED with the fix's series UID. When the review fails after the store, the panel says so and Save correction sends only the review again, without a second SEG. An empty correction is refused: Reject says there is no hemorrhage.
+
+Open asks before it discards a correction that is not saved. When the latest review of a study is CORRECTED, Open also downloads that correction from the PACS and loads it hidden; "Show saved correction" shows it, after the same read-first question as the AI mask. After Save correction the same button hides or shows the new correction. Closing the scene clears the open study from the panel.
 
 ## 3D Slicer version
 
@@ -117,13 +119,13 @@ python -m pytest
 
 The fixture in [`tests/fixtures`](tests/fixtures) is a synthetic study in the DICOM JSON model, with no patient data; its README lists the sources of its shape.
 
-Slicer self-test (module registration in category "ICH", settings, Check connection against a fake PACS with one study and with none, with no server, and the button with an empty URL; the study list, Open study without a selection, a study without AI result; with the fake Triage API from `tools/`: the AI column, Confirm, "AI paused", and results arriving over the event stream), headless:
+Slicer self-test (module registration in category "ICH", settings, Check connection against a fake PACS with one study and with none, with no server, and the button with an empty URL; the study list, Open study without a selection, a study without AI result; with the fake Triage API from `tools/`: the AI column, Confirm, "AI paused", and results arriving over the event stream; that loading an AI SEG never renders it in a view before the radiologist asks; and the correction: saved correction loaded hidden on Open, Open keeping an unsaved correction, a failed review retried without a second SEG, the correction colour and a single copy, hiding a saved correction, correcting again from the saved correction, and Close scene clearing the panel), headless:
 
 ```powershell
 .\services\slicer-ich-triage\scripts\run-slicer-dev.ps1 -SelfTest
 ```
 
-It runs Slicer with `--no-splash --testing --no-main-window` and exits with 0 when all tests pass. `--testing` uses temporary settings, so your saved URL is not touched. In the Slicer window, the same tests run from **Reload and Test** in the module panel (Developer mode).
+It runs Slicer with `--no-splash --testing --no-main-window` and exits with 0 when all tests pass. The SEG rendering test needs slice views, so it is skipped headless and runs from **Reload and Test** or with `--testing` and a main window. `--testing` uses temporary settings, so your saved URL is not touched. In the Slicer window, the same tests run from **Reload and Test** in the module panel (Developer mode).
 
 ## Layout
 

@@ -9,6 +9,7 @@ import threading
 import time
 
 import qt
+import vtk
 
 import slicer
 from slicer.i18n import tr as _
@@ -115,15 +116,42 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.ui.confirmButton.connect("clicked(bool)", lambda: self.onReview("CONFIRMED"))
         self.ui.rejectButton.connect("clicked(bool)", lambda: self.onReview("REJECTED"))
         self.fix = None
+        self.savedFixUid = ""
+        self.correction = None
+        self.ui.showFixButton.connect("toggled(bool)", self.onShowFix)
         self.ui.correctMaskButton.connect("clicked(bool)", self.onCorrectMask)
         self.ui.saveFixButton.connect("clicked(bool)", self.onSaveFix)
 
         # Stretch so the panel content stays at the top.
         self.layout.addStretch(1)
+        self.sceneClosedTag = slicer.mrmlScene.AddObserver(slicer.mrmlScene.EndCloseEvent, self.onSceneClosed)
         self.startEvents()
 
     def cleanup(self) -> None:
         self.stopEvents()
+        slicer.mrmlScene.RemoveObserver(self.sceneClosedTag)
+
+    def onSceneClosed(self, *unused) -> None:
+        """A cleared scene has removed every mask: forget the open study so no button points at a removed node."""
+        self.aiResult = None
+        self.fix = None
+        self.correction = None
+        self.savedFixUid = ""
+        self.openStudyUid = None
+        self._setMaskButton(self.ui.showMaskButton, False, False, _("Show AI mask"))
+        self._setMaskButton(self.ui.showFixButton, False, False, _("Show saved correction"))
+        self.ui.correctMaskButton.enabled = False
+        self.ui.saveFixButton.enabled = False
+        self._setAiStatus(_("No study open."))
+        self.showReview()
+
+    @staticmethod
+    def _setMaskButton(button, checked: bool, enabled: bool, text: str) -> None:
+        button.blockSignals(True)
+        button.checked = checked
+        button.blockSignals(False)
+        button.enabled = enabled
+        button.text = text
 
     def startEvents(self) -> None:
         self.stopEvents()
@@ -307,6 +335,8 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         if study is None:
             self._setStudyStatus(_("Select a study first."), ok=False)
             return
+        if self.hasUnsavedCorrection() and not self.confirmDiscardCorrection():
+            return
         self.ui.openStudyButton.enabled = False
         self._setStudyStatus(_("Opening the study ..."))
         slicer.app.processEvents()
@@ -319,6 +349,7 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             self._setStudyStatus(timing.summary())
             self.openStudyUid = study.study_uid
             self.loadAiResult(study.study_uid)
+            self.loadCorrection(study.study_uid)
             self.showReview()
         finally:
             self.ui.openStudyButton.enabled = True
@@ -331,6 +362,7 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.aiResult = None
         self.askedOwnRead = False
         self.fix = None
+        self.savedFixUid = ""
         self.ui.correctMaskButton.enabled = False
         self.ui.saveFixButton.enabled = False
         self.ui.showMaskButton.blockSignals(True)
@@ -349,6 +381,36 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self._setAiStatus(self.aiResult.summary(), ok=self.aiResult.report is not None)
         self.ui.showMaskButton.enabled = self.aiResult.segmentation is not None
         self.ui.correctMaskButton.enabled = self.aiResult.segmentation is not None
+
+    def hasUnsavedCorrection(self) -> bool:
+        return self.fix is not None and self.ui.saveFixButton.enabled
+
+    def confirmDiscardCorrection(self) -> bool:
+        return slicer.util.confirmYesNoDisplay(
+            _("The correction of the open study is not saved. Open another study and discard the correction?"))
+
+    def loadCorrection(self, studyUid: str) -> None:
+        """Load the correction named by the latest CORRECTED review, hidden, and enable its button."""
+        self.correction = None
+        self._setMaskButton(self.ui.showFixButton, False, False, _("Show saved correction"))
+        result = self.results.get(studyUid)
+        if not (result and result.review and result.review.decision == "CORRECTED" and result.review.fix_series_uid):
+            return
+        try:
+            with slicer.util.WaitCursor():
+                self.correction = self.logic.loadCorrection(studyUid, result.review.fix_series_uid)
+        except (dicomweb.DicomWebError, dicomweb.UrlError, RuntimeError, OSError) as error:
+            self._setAiStatus(_("Saved correction not loaded: {error}").format(error=error), ok=False)
+            return
+        self.ui.showFixButton.enabled = True
+
+    def onShowFix(self, show: bool) -> None:
+        if self.correction is None:
+            return
+        if show:
+            self.askOwnReadOnce()
+        self.correction.GetDisplayNode().SetVisibility(show)
+        self.ui.showFixButton.text = _("Hide saved correction") if show else _("Show saved correction")
 
     def showReview(self) -> None:
         """AI state of the open study from the Triage API, and the Confirm and Reject buttons."""
@@ -394,7 +456,15 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             return
         self.askOwnReadOnce()
         self.ui.showMaskButton.checked = False
-        self.fix = self.logic.startCorrection(self.aiResult.segmentation)
+        if self.fix is None:
+            self.fix = self.logic.startCorrection(self.correction or self.aiResult.segmentation)
+        self.fix.GetDisplayNode().SetVisibility(True)
+        if self.correction is not None:
+            self.correction.GetDisplayNode().SetVisibility(self.correction is self.fix)
+        self._setMaskButton(self.ui.showFixButton, False, False, _("Show saved correction"))
+        if self.correction is self.fix:
+            self.correction = None
+        self.savedFixUid = ""
         self.ui.saveFixButton.enabled = True
         self.ui.reviewLabel.text = _("Edit \"Radiologist correction\" in Segment Editor, then come back and click Save correction.")
         if not slicer.app.testingEnabled():
@@ -409,16 +479,22 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             self.ui.reviewLabel.text = _("Type your name in Reader first.")
             return False
         self.logic.setReader(reader)
-        try:
-            with slicer.util.WaitCursor():
-                fixSeriesUid = self.logic.saveCorrection(self.fix, self.aiResult)
-        except (dicomweb.DicomWebError, dicomweb.UrlError, contract.ContractError, RuntimeError, ValueError) as error:
-            self.ui.reviewLabel.text = _("Correction not saved: {error}").format(error=error)
-            return False
-        self.ui.saveFixButton.enabled = False
+        if not self.savedFixUid:
+            try:
+                with slicer.util.WaitCursor():
+                    self.savedFixUid = self.logic.saveCorrection(self.fix, self.aiResult)
+            except (dicomweb.DicomWebError, dicomweb.UrlError, contract.ContractError, RuntimeError, ValueError) as error:
+                self.ui.reviewLabel.text = _("Correction not saved: {error}").format(error=error)
+                return False
         if self.logic.triageUrl() and self.results.get(self.openStudyUid):
-            return self.onReview("CORRECTED", fixSeriesUid)
-        self.ui.reviewLabel.text = _("Correction saved to the PACS.")
+            if not self.onReview("CORRECTED", self.savedFixUid):
+                self.ui.reviewLabel.text += " " + _("The correction is in the PACS; click Save correction to send the review again.")
+                return False
+        self.ui.saveFixButton.enabled = False
+        self.correction = self.fix
+        self._setMaskButton(self.ui.showFixButton, True, True, _("Hide saved correction"))
+        if not self.logic.triageUrl():
+            self.ui.reviewLabel.text = _("Correction saved to the PACS.")
         return True
 
     def onShowMask(self, show: bool) -> None:
@@ -445,6 +521,7 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
     PACS_URL_SETTING = "ICHTriage/PacsDicomWebUrl"
     TRIAGE_URL_SETTING = "ICHTriage/TriageApiUrl"
     READER_SETTING = "ICHTriage/Reader"
+    CORRECTION_COLOR = (1.0, 0.85, 0.0)
     CONNECTION_TIMEOUT_SECONDS = dicomweb.DEFAULT_TIMEOUT_SECONDS
 
     def __init__(self) -> None:
@@ -547,27 +624,59 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
         if found.seg is None:
             return AiResult(report)
 
-        nodeIds = DICOMUtils.loadSeriesByUID([found.seg.series_uid])
-        nodes = [slicer.mrmlScene.GetNodeByID(i) for i in nodeIds]
-        segmentations = [n for n in nodes if n and n.IsA("vtkMRMLSegmentationNode")]
-        if not segmentations:
-            raise RuntimeError(_("the AI SEG was downloaded but Slicer could not load it"))
-        node = segmentations[0]
-        node.CreateDefaultDisplayNodes()
-        node.GetDisplayNode().SetVisibility(False)
+        node = self.loadHiddenSegmentation(found.seg.series_uid)
         segmentation = node.GetSegmentation()
         names = [segmentation.GetNthSegment(i).GetName() for i in range(segmentation.GetNumberOfSegments())]
         segSopUid = (slicer.dicomDatabase.instancesForSeries(found.seg.series_uid) or [""])[0]
         return AiResult(report, node, [n for n in names if n not in contract.SEGMENT_CODES], segSopUid)
 
-    def startCorrection(self, aiSegmentation):
-        """A copy of the AI mask to edit; the AI segmentation itself is never changed."""
+    def loadHiddenSegmentation(self, seriesUid: str):
+        """Load a SEG series already in the DICOM database as a hidden segmentation node.
+
+        The SEG loader shows a temporary labelmap and a visible segmentation while it works, so no view may render
+        until both are hidden: the radiologist must not see a mask before asking for it (FR6).
+        """
+        from DICOMLib import DICOMUtils
+
+        slicer.app.pauseRender()
+        try:
+            nodeIds = DICOMUtils.loadSeriesByUID([seriesUid])
+            nodes = [slicer.mrmlScene.GetNodeByID(i) for i in nodeIds]
+            segmentations = [n for n in nodes if n and n.IsA("vtkMRMLSegmentationNode")]
+            for node in segmentations:
+                node.CreateDefaultDisplayNodes()
+                node.GetDisplayNode().SetVisibility(False)
+            slicer.util.setSliceViewerLayers(label=None)
+        finally:
+            slicer.app.resumeRender()
+        if not segmentations:
+            raise RuntimeError(_("the SEG was downloaded but Slicer could not load it"))
+        return segmentations[0]
+
+    def loadCorrection(self, studyUid: str, seriesUid: str, pacsUrl: str | None = None):
+        """Download a saved radiologist correction unless the DICOM database has it, and load it hidden."""
+        from DICOMLib import DICOMUtils
+
+        if not slicer.dicomDatabase.filesForSeries(seriesUid):
+            imported = DICOMUtils.importFromDICOMWeb(dicomWebEndpoint=pacsUrl or self.pacsUrl(),
+                                                     studyInstanceUID=studyUid, seriesInstanceUID=seriesUid)
+            if seriesUid not in (imported or []):
+                raise RuntimeError(_("the saved correction could not be downloaded from the PACS"))
+        node = self.loadHiddenSegmentation(seriesUid)
+        node.SetName(_("Saved correction"))
+        return node
+
+    def startCorrection(self, source):
+        """A copy of source (the AI mask or a saved correction) to edit, in its own colour; source is never changed."""
         fix = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "Radiologist correction")
         fix.CreateDefaultDisplayNodes()
         if self.ctVolume:
             fix.SetReferenceImageGeometryParameterFromVolumeNode(self.ctVolume)
-        fix.GetSegmentation().DeepCopy(aiSegmentation.GetSegmentation())
-        aiSegmentation.GetDisplayNode().SetVisibility(False)
+        segmentation = fix.GetSegmentation()
+        segmentation.DeepCopy(source.GetSegmentation())
+        for i in range(segmentation.GetNumberOfSegments()):
+            segmentation.GetNthSegment(i).SetColor(*self.CORRECTION_COLOR)
+        source.GetDisplayNode().SetVisibility(False)
         return fix
 
     def saveCorrection(self, fix, aiResult: "AiResult", pacsUrl: str | None = None) -> str:
@@ -703,6 +812,35 @@ def _unusedLocalPort() -> int:
         return sock.getsockname()[1]
 
 
+def _writeSyntheticCt(directory: str) -> str:
+    """Four 16 x 16 CT slices with made-up identity, written to directory. Returns the series UID."""
+    import numpy as np
+    import pydicom
+    from pydicom.dataset import Dataset, FileMetaDataset
+    from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
+
+    study, series, frame = generate_uid(), generate_uid(), generate_uid()
+    for k in range(4):
+        ds = Dataset()
+        ds.file_meta = FileMetaDataset()
+        ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds.file_meta.MediaStorageSOPClassUID = CTImageStorage
+        ds.SOPClassUID, ds.SOPInstanceUID = CTImageStorage, generate_uid()
+        ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+        ds.StudyInstanceUID, ds.SeriesInstanceUID, ds.FrameOfReferenceUID = study, series, frame
+        ds.PatientID, ds.PatientName, ds.StudyDate, ds.StudyTime = "TEST", "Test^Synthetic", "20261201", "120000"
+        ds.Modality, ds.SeriesNumber, ds.InstanceNumber = "CT", 1, k + 1
+        ds.ImageOrientationPatient, ds.ImagePositionPatient = [1, 0, 0, 0, 1, 0], [0, 0, 5.0 * k]
+        ds.PixelSpacing, ds.SliceThickness = [1.0, 1.0], 5.0
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.Rows = ds.Columns = 16
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 1
+        ds.RescaleIntercept, ds.RescaleSlope = 0, 1
+        ds.PixelData = np.full((16, 16), 40, np.int16).tobytes()
+        pydicom.dcmwrite(f"{directory}/ct{k}.dcm", ds, enforce_file_format=True)
+    return series
+
+
 class ICHTriageTest(ScriptedLoadableModuleTest):
     """Self-test, runs in the GUI (Reload and Test) or headless (--testing --no-main-window).
 
@@ -735,6 +873,14 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_WidgetStudyWithoutAiResult,
             self.test_WorklistWithTriageApi,
             self.test_EventsUpdateTheWorklist,
+            self.test_AiSegNeverRenderedWhileLoading,
+            self.test_SavedCorrectionLoadsHiddenOnOpen,
+            self.test_OpenKeepsAnUnsavedCorrection,
+            self.test_FailedReviewAfterStoreRetriesOnlyTheReview,
+            self.test_CorrectionIsDistinctAndNotDuplicated,
+            self.test_SavedCorrectionCanBeHidden,
+            self.test_CorrectingAgainStartsFromTheSavedCorrection,
+            self.test_CloseSceneResetsTheOpenStudy,
         ):
             self.setUp()
             try:
@@ -876,6 +1022,224 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             server.server_close()
         self.assertEqual(widget.ui.aiStatusLabel.text, "No AI result yet.")
         self.assertFalse(widget.ui.showMaskButton.enabled)
+
+    def test_AiSegNeverRenderedWhileLoading(self):
+        self.delayDisplay("Loading the AI SEG never lets a view render it before the radiologist asks")
+        from DICOMLib import DICOMUtils
+
+        with DICOMUtils.TemporaryDICOMDatabase():
+            ct, segSeries = self._importCtAndSeg("900")
+
+            layoutManager = slicer.app.layoutManager()
+            if layoutManager is None:
+                self.skipTest("needs the slice views of the main window")
+            renderWindows = [layoutManager.sliceWidget(name).sliceView().renderWindow()
+                             for name in layoutManager.sliceViewNames()]
+            compositeNodes = slicer.util.getNodesByClass("vtkMRMLSliceCompositeNode")
+            shownInARender = []
+
+            def onRender(*_):
+                if any(node.GetLabelVolumeID() for node in compositeNodes):
+                    shownInARender.append("label layer")
+                if any(d.GetVisibility() for d in slicer.util.getNodesByClass("vtkMRMLSegmentationDisplayNode")):
+                    shownInARender.append("segmentation")
+
+            observers = [(w, w.AddObserver(vtk.vtkCommand.EndEvent, onRender)) for w in renderWindows]
+            try:
+                segmentation = ICHTriageLogic().loadHiddenSegmentation(segSeries)
+                slicer.util.forceRenderAllViews()
+            finally:
+                for window, tag in observers:
+                    window.RemoveObserver(tag)
+
+        self.assertFalse(segmentation.GetDisplayNode().GetVisibility())
+        self.assertEqual(shownInARender, [])
+
+    def _importCtAndSeg(self, seriesNumber):
+        """Import a synthetic CT and a SEG of it into the open DICOM database and show the CT. Returns (CT node, SEG series UID)."""
+        import os
+        import tempfile
+
+        import numpy as np
+        import pydicom
+        from DICOMLib import DICOMUtils
+        from DICOMSegmentationPlugin import DICOMSegmentationExporter
+
+        ctDir, segDir = tempfile.mkdtemp(), tempfile.mkdtemp()
+        ctSeries = _writeSyntheticCt(ctDir)
+        DICOMUtils.importDicom(ctDir)
+        ct = slicer.mrmlScene.GetNodeByID(DICOMUtils.loadSeriesByUID([ctSeries])[0])
+        slicer.util.setSliceViewerLayers(background=ct, foreground=None, label=None, fit=True)
+        mask = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
+        mask.SetReferenceImageGeometryParameterFromVolumeNode(ct)
+        segmentId = mask.GetSegmentation().AddEmptySegment("Hemorrhage")
+        array = np.zeros(slicer.util.arrayFromVolume(ct).shape, np.uint8)
+        array[1:3, 4:10, 4:10] = 1
+        slicer.util.updateSegmentBinaryLabelmapFromArray(array, mask, segmentId, ct)
+        exporter = DICOMSegmentationExporter(mask)
+        exporter.export(segDir, "seg.dcm", {"SeriesNumber": seriesNumber})
+        exporter.cleanup()
+        slicer.mrmlScene.RemoveNode(mask)
+        DICOMUtils.importDicom(segDir)
+        return ct, str(pydicom.dcmread(os.path.join(segDir, "seg.dcm")).SeriesInstanceUID)
+
+    def test_SavedCorrectionLoadsHiddenOnOpen(self):
+        self.delayDisplay("A study reviewed as CORRECTED opens with the saved correction, hidden until asked for")
+        from DICOMLib import DICOMUtils
+
+        uid = _SAMPLE_STUDY["0020000D"]["Value"][0]
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        with DICOMUtils.TemporaryDICOMDatabase():
+            ct, fixSeries = self._importCtAndSeg("950")
+            widget.logic.ctVolume = ct
+            widget.results[uid] = triageapi.StudyResult(uid, "DONE", "POSITIVE",
+                                                        review=triageapi.Review("CORRECTED", "Test^Reader", "", fixSeries))
+            widget.askedOwnRead = False
+            try:
+                widget.loadCorrection(uid)
+                self.assertTrue(widget.ui.showFixButton.enabled)
+                self.assertFalse(widget.correction.GetDisplayNode().GetVisibility())
+                widget.ui.showFixButton.click()
+                self.assertTrue(widget.askedOwnRead)
+                self.assertTrue(widget.correction.GetDisplayNode().GetVisibility())
+                self.assertEqual(widget.ui.showFixButton.text, "Hide saved correction")
+
+                widget.results[uid] = triageapi.StudyResult(uid, "DONE", "POSITIVE",
+                                                            review=triageapi.Review("CONFIRMED", "Test^Reader"))
+                widget.loadCorrection(uid)
+                self.assertFalse(widget.ui.showFixButton.enabled)
+                self.assertIsNone(widget.correction)
+            finally:
+                widget.results.pop(uid, None)
+
+    def test_OpenKeepsAnUnsavedCorrection(self):
+        self.delayDisplay("Open asks before it discards a correction that is not saved")
+        import types
+
+        study = types.SimpleNamespace(study_uid=_SAMPLE_STUDY["0020000D"]["Value"][0])
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        opened = []
+        widget.selectedStudy = lambda: study
+        widget.logic.openStudy = lambda studyUid: opened.append(studyUid)
+        widget.confirmDiscardCorrection = lambda: False
+        try:
+            widget.fix = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "Radiologist correction")
+            widget.ui.saveFixButton.enabled = True
+            widget.ui.openStudyButton.click()
+            self.assertEqual(opened, [])
+            self.assertIsNotNone(slicer.mrmlScene.GetNodeByID(widget.fix.GetID()))
+            self.assertTrue(widget.ui.saveFixButton.enabled)
+        finally:
+            del widget.selectedStudy, widget.logic.openStudy, widget.confirmDiscardCorrection
+            widget.fix = None
+            widget.ui.saveFixButton.enabled = False
+
+    def test_FailedReviewAfterStoreRetriesOnlyTheReview(self):
+        self.delayDisplay("A correction stored in the PACS whose review failed is reviewed again without a second SEG")
+        uid = _SAMPLE_STUDY["0020000D"]["Value"][0]
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        stored, reviews = [], []
+
+        def review(studyUid, decision, fixSeriesUid=""):
+            reviews.append((decision, fixSeriesUid))
+            if len(reviews) == 1:
+                raise triageapi.TriageApiError("the Triage API did not answer")
+            return triageapi.StudyResult(studyUid, "DONE", "POSITIVE", review=triageapi.Review(decision, "Test^Reader", "", fixSeriesUid))
+
+        widget.logic.saveCorrection = lambda fix, aiResult: stored.append(fix) or "2.25.7"
+        widget.logic.review = review
+        widget.logic.triageUrl = lambda: "http://127.0.0.1:1/api/v1"
+        try:
+            widget.openStudyUid = uid
+            widget.results[uid] = triageapi.StudyResult(uid, "DONE", "POSITIVE")
+            widget.fix = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "Radiologist correction")
+            widget.ui.readerLineEdit.text = "Test^Reader"
+            widget.ui.saveFixButton.enabled = True
+            self.assertFalse(widget.onSaveFix())
+            self.assertTrue(widget.ui.saveFixButton.enabled)
+            self.assertTrue(widget.onSaveFix())
+            self.assertEqual(len(stored), 1)
+            self.assertEqual(reviews, [("CORRECTED", "2.25.7"), ("CORRECTED", "2.25.7")])
+            self.assertFalse(widget.ui.saveFixButton.enabled)
+        finally:
+            del widget.logic.saveCorrection, widget.logic.review, widget.logic.triageUrl
+            widget.openStudyUid = None
+            widget.results.pop(uid, None)
+            widget.fix = None
+
+    def _widgetWithAiMask(self):
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        ai = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "AI hemorrhage")
+        ai.CreateDefaultDisplayNodes()
+        ai.GetSegmentation().AddEmptySegment("Hemorrhage", "Hemorrhage", [0.5, 0.7, 0.5])
+        ai.GetDisplayNode().SetVisibility(False)
+        widget.aiResult = AiResult(None, ai)
+        widget.askedOwnRead = True
+        widget.ui.showMaskButton.enabled = True
+        widget.ui.correctMaskButton.enabled = True
+        return widget, ai
+
+    def test_CorrectionIsDistinctAndNotDuplicated(self):
+        self.delayDisplay("The correction has its own colour, Correct mask twice edits the same copy, Show AI mask still works")
+        widget, ai = self._widgetWithAiMask()
+        try:
+            widget.ui.correctMaskButton.click()
+            fix = widget.fix
+            self.assertNotEqual(fix.GetSegmentation().GetNthSegment(0).GetColor(), ai.GetSegmentation().GetNthSegment(0).GetColor())
+            widget.ui.correctMaskButton.click()
+            self.assertIs(widget.fix, fix)
+            self.assertEqual(len(slicer.util.getNodes("Radiologist correction*")), 1)
+            widget.ui.showMaskButton.checked = True
+            self.assertTrue(ai.GetDisplayNode().GetVisibility())
+            widget.ui.showMaskButton.checked = False
+            self.assertFalse(ai.GetDisplayNode().GetVisibility())
+        finally:
+            widget.aiResult, widget.fix = None, None
+            widget.ui.saveFixButton.enabled = False
+
+    def test_SavedCorrectionCanBeHidden(self):
+        self.delayDisplay("After Save correction the correction is shown and its button hides it")
+        widget, ai = self._widgetWithAiMask()
+        widget.logic.saveCorrection = lambda fix, aiResult: "2.25.8"
+        widget.logic.triageUrl = lambda: ""
+        try:
+            widget.ui.readerLineEdit.text = "Test^Reader"
+            widget.ui.correctMaskButton.click()
+            self.assertTrue(widget.onSaveFix())
+            self.assertIs(widget.correction, widget.fix)
+            self.assertTrue(widget.ui.showFixButton.enabled and widget.ui.showFixButton.checked)
+            widget.ui.showFixButton.checked = False
+            self.assertFalse(widget.fix.GetDisplayNode().GetVisibility())
+        finally:
+            del widget.logic.saveCorrection, widget.logic.triageUrl
+            widget.aiResult, widget.fix, widget.correction = None, None, None
+
+    def test_CorrectingAgainStartsFromTheSavedCorrection(self):
+        self.delayDisplay("Correct mask on a study with a saved correction edits a copy of that correction")
+        widget, ai = self._widgetWithAiMask()
+        saved = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "Saved correction")
+        saved.CreateDefaultDisplayNodes()
+        saved.GetSegmentation().AddEmptySegment("Hemorrhage")
+        saved.GetSegmentation().AddEmptySegment("Edge")
+        widget.correction = saved
+        try:
+            widget.ui.correctMaskButton.click()
+            self.assertEqual(widget.fix.GetSegmentation().GetNumberOfSegments(), 2)
+            self.assertFalse(saved.GetDisplayNode().GetVisibility())
+        finally:
+            widget.aiResult, widget.fix, widget.correction = None, None, None
+            widget.ui.saveFixButton.enabled = False
+
+    def test_CloseSceneResetsTheOpenStudy(self):
+        self.delayDisplay("Close scene leaves no button pointing at a removed mask")
+        widget, ai = self._widgetWithAiMask()
+        widget.openStudyUid = "2.25.1"
+        slicer.mrmlScene.Clear()
+        self.assertIsNone(widget.aiResult)
+        self.assertIsNone(widget.openStudyUid)
+        self.assertFalse(widget.ui.showMaskButton.enabled)
+        self.assertFalse(widget.ui.correctMaskButton.enabled)
+        widget.onShowMask(True)
 
     def test_WorklistWithTriageApi(self):
         self.delayDisplay("Worklist with the AI state, AI paused, and Confirm")

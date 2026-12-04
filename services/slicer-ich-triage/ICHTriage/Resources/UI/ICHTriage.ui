@@ -187,6 +187,22 @@
        </widget>
       </item>
       <item>
+       <widget class="QPushButton" name="showFixButton">
+        <property name="toolTip">
+         <string>Show or hide the correction saved by the last CORRECTED review. It stays hidden until you ask for it.</string>
+        </property>
+        <property name="text">
+         <string>Show saved correction</string>
+        </property>
+        <property name="checkable">
+         <bool>true</bool>
+        </property>
+        <property name="enabled">
+         <bool>false</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
        <layout class="QHBoxLayout" name="reviewLayout">
         <item>
          <widget class="QPushButton" name="confirmButton">
