@@ -69,7 +69,7 @@ Every step can be run again without damage:
 
 1. Image files go to the bucket `pacs` on the storage server.
 2. AE `DCM4CHEE` accepts only the calling AE titles in `PACS_ACCEPTED_CALLING_AETS`.
-3. Every CT series is exported to the Orthanc gateway (AE `ORTHANC`) 10 seconds after its last instance; export tasks are polled every 5 seconds.
+3. Every CT series is exported to the Orthanc gateway (AE `ORTHANC`) 10 seconds after its last instance; export tasks are polled every 2 seconds.
    A second rule exports a radiologist's corrected mask the same way: a SEG series whose Manufacturer is
    `ich-triage-slicer` (saved from 3D Slicer over STOW-RS). AI SEGs (`medical-ai`) never match.
 4. AE `AI_RESULTS` on port 11113 accepts only calling AE `ORTHANC`, and only Secondary Capture, Segmentation and Comprehensive SR objects.

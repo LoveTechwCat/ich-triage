@@ -103,14 +103,14 @@ dcmDuration: PT5S
 dcmProperty: Modality=SEG
 dcmProperty: Manufacturer=ich-triage-slicer
 
-# Export tasks are polled every 5 seconds instead of the 1 minute default, to meet the 90 second target.
+# Export tasks are polled every 2 seconds instead of the 1 minute default, to meet the 90 second target.
 dn: dicomDeviceName=dcm4chee-arc,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
 changetype: modify
 replace: dcmTaskPollingInterval
-dcmTaskPollingInterval: PT5S
+dcmTaskPollingInterval: PT2S
 -
 replace: dcmExportTaskPollingInterval
-dcmExportTaskPollingInterval: PT5S
+dcmExportTaskPollingInterval: PT2S
 -
 
 # 5. Store-only AE for AI results on its own port 11113, accepting only the gateway and only SC, SEG, SR.

@@ -32,7 +32,7 @@ AI inference layer, VLAN 30 (the "task orchestrator" in the report). Holds no PA
 One row per series in table `jobs`, keyed by Series Instance UID, so the same series twice gives one row. The worker follows Orthanc's change log, which lives in Orthanc's PostgreSQL index, so nothing that arrived while the worker was down is missed:
 
 - `NewSeries`: a CT series gets an AI job (QUEUED); a SEG from `ich-triage-slicer` gets a FIX job; any other modality is recorded as SKIPPED; the worker's own SEG and SR are ignored.
-- `StableSeries` (no new instance for 10 s) makes the job ready. Orthanc forgets unstable series when it restarts, so a sweep makes ready any job without a new instance for `SWEEP_AFTER_SECONDS`.
+- `StableSeries` (no new instance for 3 s, `StableAge` of the gateway) makes the job ready. Orthanc forgets unstable series when it restarts, so a sweep makes ready any job without a new instance for `SWEEP_AFTER_SECONDS`.
 - A job is claimed with a lease (`JOB_LEASE_SECONDS`). If the worker or Orthanc stops mid-job, the lease runs out and the job runs again; only the holder of the current lease can finish it, and the fixed UIDs make a repeated delivery harmless. A failed attempt is retried after 30 s, then 60 s; after `MAX_ATTEMPTS` the job is FAILED. A job whose worker died on every attempt is FAILED too.
 - AI jobs wait while the inference server is down, so a pause never turns studies into failures.
 - A series the PACS sends again (stable again after it ended) runs again.

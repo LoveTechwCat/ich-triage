@@ -67,6 +67,7 @@ services:
       RESEARCH_PASSWORD: ${RESEARCH_GATEWAY_PASSWORD:-}
       RESEARCH_SELECT: ${RESEARCH_SELECT:-none}
       DEID_KEY: ${DEID_KEY:-}
+      WORKER_THREADS: ${WORKER_THREADS:-2}
     logging: *logging
 
   # Triage API for the ICH Triage module in 3D Slicer: AI state per study, reviews, Server-Sent Events.

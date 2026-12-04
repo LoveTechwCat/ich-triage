@@ -5,7 +5,7 @@
   "DicomAlwaysAllowStore": false,
   "AcceptedTransferSyntaxes": ["1.2.840.10008.1.2", "1.2.840.10008.1.2.1"],
   "UnknownSopClassAccepted": false,
-  "StableAge": 10,
+  "StableAge": 3,
   "OverwriteInstances": true,
   "AuthenticationEnabled": true,
   "RemoteAccessAllowed": true

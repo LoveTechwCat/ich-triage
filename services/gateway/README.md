@@ -23,7 +23,7 @@ AI inference layer, VLAN 30. Runs as N+1 active-active nodes sharing one Postgre
 
 - `DicomAlwaysAllowStore: false`: only a modality declared with `AllowStore` may store. The compose file declares `dcm4chee` (AE `DCM4CHEE`) as the only one; `pacs` (AE `AI_RESULTS`) may not. Both point at PACS port 11113, so no call from the gateway can reach port 11112. The calling AE is not tied to an address (`DicomCheckModalityHost` stays off, because in the one-host setup the PACS arrives through the Docker bridge): the network rules of VLAN 30 do that.
 - `AcceptedTransferSyntaxes`: Implicit and Explicit VR Little Endian only (plan 2.2).
-- `StableAge: 10`: a series is stable 10 s after its last instance.
+- `StableAge: 3`: a series is stable 3 s after its last instance. The PACS export rule already waits until the series has had no new instance for 10 s and then sends it in one association, so a longer wait here only adds latency; a series that still arrives late is run again (`OverwriteInstances`).
 - `OverwriteInstances: true`: a series the PACS sends again replaces the copy, which makes the worker run it again.
 
 Checked on 2026-12-02 with Orthanc 26.9.1: the JSON file and the environment settings merge, an association from AE `INTRUDER` is refused, and `DCM4CHEE` stores.
