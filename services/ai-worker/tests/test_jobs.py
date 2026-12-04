@@ -100,3 +100,25 @@ def test_changes_are_announced_for_ai_jobs_only(store, database_url):
         store.finish(store.claim(60, True), "DONE", event="result")
         events = [n.payload for n in listener.notifies(timeout=1, stop_after=4)]
     assert events == ['{"event": "state", "study": "9.9"}'] * 3 + ['{"event": "result", "study": "9.9"}']
+
+
+def test_a_stable_event_after_the_run_of_an_unchanged_series_does_not_run_it_again(store):
+    register(store)
+    at = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
+    store.mark_ready("s1.2.3", at)
+    store.finish(store.claim(60, True), "DONE")
+    assert store.mark_ready("s1.2.3", at) is None
+    job = store.mark_ready("s1.2.3", datetime(2026, 12, 4, 10, 5, tzinfo=timezone.utc))
+    assert (job["state"], job["attempts"]) == ("QUEUED", 0)
+
+
+def test_announced_series_are_listed_while_their_job_waits(store):
+    register(store, "1.1")
+    register(store, "2.2")
+    store.announce({"1.1": 34, "7.7": 1})
+    assert [(j["series_instance_uid"], j["announced_instances"]) for j in store.announced_waiting()] == [("1.1", 34)]
+    store.mark_ready("s1.1", None)
+    assert store.announced_waiting() == []
+    store.announce({"1.1": 35})
+    assert store.conn.execute("SELECT instances FROM ian_series WHERE series_instance_uid = '1.1'").fetchone() == \
+        {"instances": 35}

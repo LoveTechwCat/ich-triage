@@ -23,6 +23,7 @@ from . import jobs as jobstore
 from .clients import Inference, Orthanc, to_bytes
 from .contract import FIX_MANUFACTURER
 from .deid import anonymize_request, pseudonym, pseudonym_uid
+from .ian import IanListener
 from .intake import Intake
 from .nifti import SeriesSkipped, check_series, series_to_nifti, sort_slices
 from .results import ContractError, analyse, build_ai_seg, build_ai_sr
@@ -240,6 +241,7 @@ class Worker:
             if not intake.lead():
                 return False
             busy = intake.poll()
+            intake.announced()
             if time.monotonic() - last_sweep >= SWEEP_SECONDS:
                 intake.sweep()
                 last_sweep = time.monotonic()
@@ -269,6 +271,8 @@ class Worker:
                     for n in range(self.config.workers)]
         for thread in threads:
             thread.start()
+        if self.config.ian_listen_port is not None:
+            IanListener(self.config).start()
         log.info("worker %s: %s job threads, inference %s, research %s", self.worker_id, self.config.workers,
                  self.config.ai_segment_url, self.config.research_url or "off")
         while not self.stop.is_set():

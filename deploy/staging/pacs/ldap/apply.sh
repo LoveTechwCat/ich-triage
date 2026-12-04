@@ -26,6 +26,8 @@ sed -e "s|@PACS_S3_ACCESS_KEY@|$PACS_S3_ACCESS_KEY|" \
     -e "s|@S3_PORT@|$S3_PORT|" \
     -e "s|@GATEWAY_HOST@|$GATEWAY_HOST|" \
     -e "s|@ORTHANC_DICOM_PORT@|$ORTHANC_DICOM_PORT|" \
+    -e "s|@IAN_HOST@|$IAN_HOST|" \
+    -e "s|@IAN_PORT@|$IAN_PORT|" \
     /setup/staging.ldif.in | awk -v accepted="$accepted" '$0 == "@ACCEPTED_CALLING_AETS@" {printf "%s", accepted; next} {print}' > "$ldif"
 
 output=$(ldapmodify -c $BIND -f "$ldif" 2>&1 || true)

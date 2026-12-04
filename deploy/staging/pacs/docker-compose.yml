@@ -41,6 +41,8 @@ services:
       S3_PORT: ${S3_PORT:-8333}
       GATEWAY_HOST: ${GATEWAY_HOST:?run generate-env.sh}
       ORTHANC_DICOM_PORT: ${ORTHANC_DICOM_PORT:-4242}
+      IAN_HOST: ${IAN_HOST:-${GATEWAY_HOST}}
+      IAN_PORT: ${IAN_PORT:-11115}
       PACS_ACCEPTED_CALLING_AETS: ${PACS_ACCEPTED_CALLING_AETS:?run generate-env.sh}
     volumes:
       - ./ldap:/setup:ro

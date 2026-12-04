@@ -6,7 +6,7 @@ Run the whole system on one PC, Windows with Docker Desktop or Linux with Docker
 
 It reuses the staging compose projects in [`deploy/staging`](../staging) unchanged. [`windows/`](windows) holds one override per project that keeps data in Docker volumes instead of bind mounts, because PostgreSQL refuses a data directory on an NTFS bind mount; Linux uses the same overrides. [`ich.ps1`](ich.ps1) (Windows) and [`ich.sh`](ich.sh) (Linux) wrap the commands.
 
-On Linux, Docker Engine cannot reach a port published on 127.0.0.1 through `host.docker.internal`, so the projects do not talk through the host. [`linux/`](linux) adds the containers that talk across projects to one Docker network, `medical-ai-local`, under the names `ich-database`, `ich-storage`, `ich-pacs`, `ich-gateway` and `ich-research`, and `ich.sh init` writes those names into `servers.env`. Ports are still published on 127.0.0.1 for Slicer and the browser.
+On Linux, Docker Engine cannot reach a port published on 127.0.0.1 through `host.docker.internal`, so the projects do not talk through the host. [`linux/`](linux) adds the containers that talk across projects to one Docker network, `medical-ai-local`, under the names `ich-database`, `ich-storage`, `ich-pacs`, `ich-gateway`, `ich-ai-worker` (IAN from the PACS) and `ich-research`, and `ich.sh init` writes those names into `servers.env`. Ports are still published on 127.0.0.1 for Slicer and the browser.
 
 ## Interfaces
 
@@ -16,7 +16,7 @@ On Linux, Docker Engine cannot reach a port published on 127.0.0.1 through `host
 | PACS viewer (OHIF), archive UI | `http://127.0.0.1:8080/`, `http://127.0.0.1:8080/dcm4chee-arc/ui2` |
 | Triage API (for Slicer) | `http://127.0.0.1:8090/api/v1` |
 | Gateway Orthanc, research Orthanc | `http://127.0.0.1:8042` (user `ai`), `http://127.0.0.1:8043` (user `gateway`); passwords in `deploy/staging/secrets.env` |
-| DICOM | PACS 11112 (loader), 11113 (AI results); gateway 4242 |
+| DICOM | PACS 11112 (loader), 11113 (AI results); gateway 4242; AI worker 11115 (IAN from the PACS) |
 
 Every port listens on 127.0.0.1 only. The AI is the mock AI, which answers with the CT-ICH ground-truth mask: say so in a demo.
 

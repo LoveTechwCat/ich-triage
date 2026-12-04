@@ -73,19 +73,41 @@ class Jobs:
         notify(self.conn, job)
 
     def mark_ready(self, orthanc_id, last_instance_at):
-        """The series is complete. A finished job runs again: the PACS sent the series again."""
+        """The series is complete. A finished job runs again only when the series changed since: the PACS sent it
+        again. A second readiness signal for the same instances (the stable event after an IAN) changes nothing."""
         job = self.conn.execute(
             """UPDATE jobs SET
-                   ready_at = now(), stable_at = now(), last_instance_at = %s,
+                   ready_at = now(), stable_at = now(), last_instance_at = %(at)s,
                    state = CASE WHEN state IN ('DONE', 'FAILED') THEN 'QUEUED' ELSE state END,
                    attempts = CASE WHEN state IN ('DONE', 'FAILED') THEN 0 ELSE attempts END,
                    updated_at = now()
-               WHERE orthanc_series_id = %s AND state <> 'SKIPPED'
-                 AND (ready_at IS NULL OR state IN ('DONE', 'FAILED'))
+               WHERE orthanc_series_id = %(id)s AND state <> 'SKIPPED'
+                 AND (ready_at IS NULL
+                      OR (state IN ('DONE', 'FAILED')
+                          AND (%(at)s::timestamptz IS NULL OR last_instance_at IS NULL
+                               OR %(at)s::timestamptz > last_instance_at)))
                RETURNING *""",
-            (last_instance_at, orthanc_id)).fetchone()
+            {"at": last_instance_at, "id": orthanc_id}).fetchone()
         notify(self.conn, job)
         return job
+
+    def announce(self, instances_per_series):
+        for series_uid, instances in instances_per_series.items():
+            self.conn.execute(
+                """INSERT INTO ian_series (series_instance_uid, instances) VALUES (%s, %s)
+                   ON CONFLICT (series_instance_uid) DO UPDATE SET instances = EXCLUDED.instances, announced_at = now()""",
+                (series_uid, instances))
+
+    def announced_waiting(self):
+        """Waiting jobs whose series the PACS has announced, with the announced instance count."""
+        return self.conn.execute(
+            """SELECT j.*, i.instances AS announced_instances FROM jobs j
+               JOIN ian_series i USING (series_instance_uid)
+               WHERE j.state = 'QUEUED' AND j.ready_at IS NULL ORDER BY j.received_at""").fetchall()
+
+    def forget_announcements(self, older_than_seconds):
+        self.conn.execute("DELETE FROM ian_series WHERE announced_at < now() - make_interval(secs => %s)",
+                          (older_than_seconds,))
 
     def waiting(self):
         return self.conn.execute(

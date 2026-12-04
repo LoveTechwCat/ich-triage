@@ -68,6 +68,11 @@ services:
       RESEARCH_SELECT: ${RESEARCH_SELECT:-none}
       DEID_KEY: ${DEID_KEY:-}
       WORKER_THREADS: ${WORKER_THREADS:-2}
+      # Instance Availability Notifications from the PACS (AE AI_WORKER), which make a job ready without StableAge.
+      IAN_LISTEN_PORT: "11115"
+      IAN_CALLING_AETS: DCM4CHEE
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${IAN_PORT:-11115}:11115"
     logging: *logging
 
   # Triage API for the ICH Triage module in 3D Slicer: AI state per study, reviews, Server-Sent Events.
