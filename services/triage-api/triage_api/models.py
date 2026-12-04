@@ -45,6 +45,7 @@ class Review(BaseModel):
     decision: Decision
     reader: str
     at: datetime
+    fixSeriesUid: str | None = Field(default=None, description="The radiologist's corrected SEG series; set only with CORRECTED")
 
 
 class StudyResult(BaseModel):

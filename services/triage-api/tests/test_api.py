@@ -82,6 +82,7 @@ def test_a_review_is_stored_and_returned_with_the_study(client, db):
                 json={"decision": "CORRECTED", "reader": "Dr B", "fixSeriesUid": "2.25.1", "comment": "edge"})
     review = client.get("/api/v1/studies/1.2.1").json()["review"]
     assert (review["decision"], review["reader"]) == ("CORRECTED", "Dr B") and review["at"]
+    assert review["fixSeriesUid"] == "2.25.1"
 
 
 @pytest.mark.parametrize("body", [

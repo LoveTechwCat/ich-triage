@@ -307,6 +307,18 @@
             "type": "string",
             "format": "date-time",
             "title": "At"
+          },
+          "fixSeriesUid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixseriesuid",
+            "description": "The radiologist's corrected SEG series; set only with CORRECTED"
           }
         },
         "type": "object",

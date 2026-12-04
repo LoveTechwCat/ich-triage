@@ -32,7 +32,8 @@ def study_result(jobs, review):
         receivedAt=job["received_at"],
         finishedAt=job["finished_at"] if job["state"] in TERMINAL else None,
         error=job["error"],
-        review=Review(decision=review["decision"], reader=review["reader"], at=review["at"]) if review else None,
+        review=Review(decision=review["decision"], reader=review["reader"], at=review["at"],
+                      fixSeriesUid=review["fix_series_uid"]) if review else None,
     )
 
 

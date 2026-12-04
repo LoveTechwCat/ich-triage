@@ -24,7 +24,7 @@ StudyResult fields are those of plan 2.5. Rules the API applies:
 
 - `finding`, `priority`, volumes, model version and series UIDs are set only when the state is DONE; `priority` is URGENT for POSITIVE and ROUTINE for NEGATIVE. FAILED and SKIPPED carry the reason in `error` and never a finding.
 - A study with several series is represented by one of them: a POSITIVE result first, then a series still QUEUED or RUNNING, then a NEGATIVE result, then FAILED, then SKIPPED. `seriesInstanceUid` names that series.
-- `review` is the latest review; every review is kept.
+- `review` is the latest review (`decision`, `reader`, `at`, and `fixSeriesUid` with CORRECTED); every review is kept.
 - Health: the worker is `up` when it reported in the last 30 s; the inference server is `up` when the worker could read the model version from it.
 - No patient names or IDs: only UIDs and accession numbers. No authentication yet (Keycloak is out of scope); restrict the port to the reading VLAN.
 
