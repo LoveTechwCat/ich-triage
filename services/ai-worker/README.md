@@ -17,6 +17,7 @@ AI inference layer, VLAN 30 (the "task orchestrator" in the report). Holds no PA
 | In from inference | HTTP response | Mask on the same grid, values from the label table, `descrip` "hemorrhage <version>" |
 | Out to PACS, via gateway | Orthanc REST `POST /instances`, then `/modalities/pacs/store` (C-STORE to `AI_RESULTS`) | AI SEG (series 900) then AI SR (series 901) |
 | Out to research | Orthanc REST on the research Orthanc | De-identified CT, AI draft (`draft`), radiologist fix (`unreviewed`, role `radiologist`) |
+| In from PACS | DICOM N-CREATE, Instance Availability Notification, called AE `AI_WORKER`, calling AE `DCM4CHEE` only, port 11115 | The instances of the study, sent after each export to the gateway |
 | Out to Triage API | PostgreSQL database `ai`, `NOTIFY ai_events` | Job state, result, timings; worker heartbeat with inference status |
 
 ### Results (plan 2.3)
@@ -32,10 +33,11 @@ AI inference layer, VLAN 30 (the "task orchestrator" in the report). Holds no PA
 One row per series in table `jobs`, keyed by Series Instance UID, so the same series twice gives one row. The worker follows Orthanc's change log, which lives in Orthanc's PostgreSQL index, so nothing that arrived while the worker was down is missed:
 
 - `NewSeries`: a CT series gets an AI job (QUEUED); a SEG from `ich-triage-slicer` gets a FIX job; any other modality is recorded as SKIPPED; the worker's own SEG and SR are ignored.
-- `StableSeries` (no new instance for 3 s, `StableAge` of the gateway) makes the job ready. Orthanc forgets unstable series when it restarts, so a sweep makes ready any job without a new instance for `SWEEP_AFTER_SECONDS`.
+- An IAN from the PACS ([`ian.py`](ai_worker/ian.py)) makes the job ready as soon as the gateway holds every instance it lists for the series. The PACS sends it right after the export association ends (about 30 ms on the local stack), so the job does not wait for `StableAge`, and a series with missing instances is not run early. Announcements are kept in table `ian_series` for a day.
+- `StableSeries` (no new instance for 3 s, `StableAge` of the gateway) makes the job ready when no IAN came. Orthanc forgets unstable series when it restarts, so a sweep makes ready any job without a new instance for `SWEEP_AFTER_SECONDS`.
 - A job is claimed with a lease (`JOB_LEASE_SECONDS`). If the worker or Orthanc stops mid-job, the lease runs out and the job runs again; only the holder of the current lease can finish it, and the fixed UIDs make a repeated delivery harmless. A failed attempt is retried after 30 s, then 60 s; after `MAX_ATTEMPTS` the job is FAILED. A job whose worker died on every attempt is FAILED too.
 - AI jobs wait while the inference server is down, so a pause never turns studies into failures.
-- A series the PACS sends again (stable again after it ended) runs again.
+- A series the PACS sends again (stable again after it ended, with a newer last instance) runs again; a second readiness signal for the same instances (the stable event after an IAN) does not.
 
 States: QUEUED, RUNNING, DONE, FAILED, SKIPPED. Only intake runs on one worker at a time (advisory lock); any number of workers can run jobs.
 
@@ -61,6 +63,7 @@ States: QUEUED, RUNNING, DONE, FAILED, SKIPPED. Only intake runs on one worker a
 | `DEID_KEY` | empty | Key of the keyed hash; required with `RESEARCH_URL` |
 | `RESEARCH_SELECT` | `none` | Cases copied with their AI draft |
 | `WORKER_THREADS`, `POLL_SECONDS` | 1, 1 | Job threads, idle poll |
+| `IAN_LISTEN_PORT`, `IAN_AE_TITLE`, `IAN_CALLING_AETS` | empty (off), `AI_WORKER`, `DCM4CHEE` | IAN receiver: port, called AE, calling AE titles accepted |
 | `SWEEP_AFTER_SECONDS`, `JOB_LEASE_SECONDS`, `MAX_ATTEMPTS` | 180, 900, 3 | Job table timing |
 
 ## Timings (A9)

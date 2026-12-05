@@ -101,7 +101,7 @@ function Invoke-Init {
             Say "writing servers.env for one machine"
             $data = (Resolve-Path $DataDir).Path -replace "\\", "/"
             $text = (Get-Content "servers.env.example" -Raw)
-            $text = $text -replace "(?m)^(PACS|GATEWAY|DATABASE|STORAGE|RESEARCH)_HOST=.*", '$1_HOST=host.docker.internal'
+            $text = $text -replace "(?m)^(PACS|GATEWAY|DATABASE|STORAGE|RESEARCH|IAN)_HOST=.*", '$1_HOST=host.docker.internal'
             $text = $text -replace "(?m)^DATA_ROOT=.*", "DATA_ROOT=/unused"
             $text = $text -replace "(?m)^BIND_ADDRESS=.*", "BIND_ADDRESS=127.0.0.1"
             $text = $text -replace "(?m)^HTTP_PORT=.*", "HTTP_PORT=8080"

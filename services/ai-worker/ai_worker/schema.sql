@@ -56,6 +56,14 @@ CREATE TABLE IF NOT EXISTS worker_status (
     model_version   text
 );
 
+-- Instance Availability Notifications from the PACS: how many instances each series has, sent once the export
+-- association is over. A waiting job is ready as soon as the gateway holds that many.
+CREATE TABLE IF NOT EXISTS ian_series (
+    series_instance_uid text PRIMARY KEY,
+    instances           integer NOT NULL,
+    announced_at        timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS intake_cursor (
     id          integer PRIMARY KEY CHECK (id = 1),
     last_change bigint NOT NULL

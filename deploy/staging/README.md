@@ -5,7 +5,7 @@ Five servers, one Docker Compose project each. No high availability, no Keycloak
 | Server | Directory | Services | Published ports |
 |---|---|---|---|
 | PACS | `pacs/` | dcm4chee-arc-light 5.35.2, OpenLDAP, OHIF Viewer (nginx) | 80 (HTTP), 11112 (DICOM), 2575 (HL7), 11113 (AI results) |
-| Gateway | `gateway/` | Orthanc 26.9.1 (PostgreSQL index, S3 storage, DICOMweb), AI worker, Triage API, MONAI Label inference server (`hemorrhage_approved`) or the mock AI | 4242 (DICOM), 8042 (HTTP), 8090 (Triage API) |
+| Gateway | `gateway/` | Orthanc 26.9.1 (PostgreSQL index, S3 storage, DICOMweb), AI worker, Triage API, MONAI Label inference server (`hemorrhage_approved`) or the mock AI | 4242 (DICOM), 8042 (HTTP), 8090 (Triage API), 11115 (IAN to the AI worker) |
 | Database | `database/` | PostgreSQL 17: databases `pacsdb`, `orthanc` and `ai` (AI jobs and reviews) | 5432 |
 | Storage | `storage/` | SeaweedFS 4.47: buckets `pacs`, `orthanc`, `research` | 8333 (S3) |
 | Research | `research/` | Research Orthanc (de-identified CT, every label version), MONAI Label research server (`hemorrhage_dev`) | 8043 (HTTP), 8000 (MONAI Label) |
@@ -72,13 +72,14 @@ Every step can be run again without damage:
 3. Every CT series is exported to the Orthanc gateway (AE `ORTHANC`) 10 seconds after its last instance; export tasks are polled every 2 seconds.
    A second rule exports a radiologist's corrected mask the same way: a SEG series whose Manufacturer is
    `ich-triage-slicer` (saved from 3D Slicer over STOW-RS). AI SEGs (`medical-ai`) never match.
-4. AE `AI_RESULTS` on port 11113 accepts only calling AE `ORTHANC`, and only Secondary Capture, Segmentation and Comprehensive SR objects.
+4. After each export to the gateway, the PACS sends an Instance Availability Notification to AE `AI_WORKER` (`IAN_HOST`:`IAN_PORT`, the gateway server), so the AI worker starts as soon as the gateway holds the whole series.
+5. AE `AI_RESULTS` on port 11113 accepts only calling AE `ORTHANC`, and only Secondary Capture, Segmentation and Comprehensive SR objects.
 
 ## Network
 
 Docker publishes ports through its own iptables rules, which bypass UFW. Restrict access with `BIND_ADDRESS`
 and with rules in the `DOCKER-USER` chain. The gateway must not reach PACS ports 11112 and 80; it reaches the
-PACS only on port 11113.
+PACS only on port 11113. The PACS reaches the gateway server on 4242 (export) and 11115 (IAN).
 
 ## Loading a NIfTI dataset
 
@@ -116,8 +117,9 @@ The gateway project runs four services, built from [`services/`](../../services)
 
 For each CT series the PACS exports, the worker:
 
-1. creates a job from the first instance and runs it once the series is stable (or after 3 minutes without a new
-   instance, if Orthanc restarted and lost the stable event);
+1. creates a job from the first instance and runs it once the gateway holds every instance the PACS's IAN lists,
+   or else once the series is stable (or after 3 minutes without a new instance, if Orthanc restarted and lost the
+   stable event);
 2. skips, with a reason, any series that is not one complete CT volume (plan 2.2): localizer, burned-in
    annotation, fewer than 10 slices, mixed orientations, uneven spacing;
 3. converts the series to one NIfTI volume and posts it to `AI_SEGMENT_URL`; the mask must come back on the same

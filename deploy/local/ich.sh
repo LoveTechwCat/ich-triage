@@ -93,6 +93,8 @@ cmd_init() {
   if [ -n "$data_dir" ] && [ -z "$import_from" ]; then
     set_line CTICH_DATA_DIR "$data_dir" servers.env
   fi
+  grep -q '^IAN_HOST=' servers.env || echo "IAN_HOST=" >> servers.env
+  set_line IAN_HOST ich-ai-worker servers.env
   say "generating the .env files (secrets.env is created once and kept)"
   ./generate-env.sh
 }

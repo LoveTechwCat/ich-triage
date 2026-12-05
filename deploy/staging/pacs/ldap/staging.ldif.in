@@ -103,6 +103,51 @@ dcmDuration: PT5S
 dcmProperty: Modality=SEG
 dcmProperty: Manufacturer=ich-triage-slicer
 
+# The AI worker's IAN receiver (AE AI_WORKER on the gateway server). After each export to the gateway, the PACS
+# sends an Instance Availability Notification listing the study's instances, so the worker knows the series is
+# complete without waiting for Orthanc's StableAge.
+dn: dicomAETitle=AI_WORKER,cn=Unique AE Titles Registry,cn=DICOM Configuration,dc=dcm4che,dc=org
+changetype: add
+objectClass: dicomUniqueAETitle
+dicomAETitle: AI_WORKER
+
+dn: dicomDeviceName=ich-ai-worker,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
+changetype: add
+objectClass: dicomDevice
+dicomDeviceName: ich-ai-worker
+dicomDescription: ICH AI worker, IAN receiver
+dicomInstalled: TRUE
+
+dn: cn=dicom,dicomDeviceName=ich-ai-worker,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
+changetype: add
+objectClass: dicomNetworkConnection
+cn: dicom
+dicomHostname: @IAN_HOST@
+dicomPort: @IAN_PORT@
+
+dn: cn=dicom,dicomDeviceName=ich-ai-worker,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
+changetype: modify
+replace: dicomHostname
+dicomHostname: @IAN_HOST@
+-
+replace: dicomPort
+dicomPort: @IAN_PORT@
+-
+
+dn: dicomAETitle=AI_WORKER,dicomDeviceName=ich-ai-worker,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
+changetype: add
+objectClass: dicomNetworkAE
+dicomAETitle: AI_WORKER
+dicomAssociationInitiator: FALSE
+dicomAssociationAcceptor: TRUE
+dicomNetworkConnectionReference: cn=dicom,dicomDeviceName=ich-ai-worker,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
+
+dn: dcmExporterID=ORTHANC,dicomDeviceName=dcm4chee-arc,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
+changetype: modify
+replace: dcmIanDestination
+dcmIanDestination: AI_WORKER
+-
+
 # Export tasks are polled every 2 seconds instead of the 1 minute default, to meet the 90 second target.
 dn: dicomDeviceName=dcm4chee-arc,cn=Devices,cn=DICOM Configuration,dc=dcm4che,dc=org
 changetype: modify

@@ -30,6 +30,9 @@ class Config:
     sweep_after: float
     lease_seconds: float
     max_attempts: int
+    ian_listen_port: int | None
+    ian_ae_title: str
+    ian_calling_aets: tuple
 
     @property
     def labels(self):
@@ -80,6 +83,9 @@ def load(env=os.environ):
         sweep_after=number("SWEEP_AFTER_SECONDS", 180),
         lease_seconds=number("JOB_LEASE_SECONDS", 900),
         max_attempts=number("MAX_ATTEMPTS", 3, int),
+        ian_listen_port=number("IAN_LISTEN_PORT", 0, int) if env.get("IAN_LISTEN_PORT") else None,
+        ian_ae_title=env.get("IAN_AE_TITLE") or "AI_WORKER",
+        ian_calling_aets=tuple((env.get("IAN_CALLING_AETS") or "DCM4CHEE").replace(",", " ").split()),
     )
     if not config.database_url:
         raise ConfigError("DATABASE_URL is not set")

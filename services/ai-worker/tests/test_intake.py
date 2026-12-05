@@ -70,3 +70,19 @@ def test_a_stable_series_without_its_new_series_event_is_still_registered(gatewa
     gateway.change("StableSeries", "s" + source[1][0].SeriesInstanceUID)
     intake(gateway, store).poll()
     assert store.claim(60, True)["kind"] == "AI"
+
+
+def test_an_announced_series_is_ready_once_the_gateway_holds_every_instance(gateway, store, source):
+    store.save_cursor(0)
+    datasets = source[1]
+    for ds in datasets[:-1]:
+        gateway.add(ds)
+    step = intake(gateway, store)
+    step.poll()
+    store.announce({datasets[0].SeriesInstanceUID: len(datasets)})
+    step.announced()
+    assert store.claim(60, True) is None
+    gateway.add(datasets[-1])
+    step.announced()
+    job = store.claim(60, True)
+    assert job is not None and job["last_instance_at"] is not None

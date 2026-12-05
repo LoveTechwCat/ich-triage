@@ -5,7 +5,10 @@ services:
       local:
         aliases: [ich-gateway]
   ai-worker:
-    networks: [default, local]
+    networks:
+      default: {}
+      local:
+        aliases: [ich-ai-worker]
   triage-api:
     networks: [default, local]
 networks:

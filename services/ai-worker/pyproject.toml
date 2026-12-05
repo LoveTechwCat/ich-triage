@@ -9,11 +9,12 @@ dependencies = [
     "numpy==2.5.5",
     "psycopg[binary]==3.3.9",
     "pydicom==3.0.2",
+    "pynetdicom==3.0.4",
     "requests==2.34.2",
 ]
 
 [project.optional-dependencies]
-test = ["pytest==9.2.0", "pynetdicom==3.0.4"]
+test = ["pytest==9.2.0"]
 
 [project.scripts]
 ai-worker = "ai_worker.__main__:main"
