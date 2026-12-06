@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS reviews (
     at                  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS reviews_study ON reviews (study_instance_uid, at DESC);
+-- REJECTED names what the AI got wrong: a positive with no hemorrhage, or a negative that missed one.
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS reason text CHECK (reason IN ('NO_HEMORRHAGE', 'MISSED_HEMORRHAGE'));
+-- What the AI worker filed on the research Orthanc for the review; NULL while it is still to do.
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS research text;
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS research_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS research_retry_at timestamptz;
+CREATE INDEX IF NOT EXISTS reviews_research ON reviews (id) WHERE research IS NULL;
 
 CREATE TABLE IF NOT EXISTS worker_status (
     worker_id       text PRIMARY KEY,

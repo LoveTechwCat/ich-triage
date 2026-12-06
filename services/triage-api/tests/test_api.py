@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -87,6 +88,9 @@ def test_a_review_is_stored_and_returned_with_the_study(client, db):
 
 @pytest.mark.parametrize("body", [
     {"decision": "CORRECTED", "reader": "Dr A"},
+    {"decision": "REJECTED", "reader": "Dr A"},
+    {"decision": "CONFIRMED", "reader": "Dr A", "reason": "NO_HEMORRHAGE"},
+    {"decision": "REJECTED", "reader": "Dr A", "reason": "PERHAPS"},
     {"decision": "CONFIRMED", "reader": "Dr A", "fixSeriesUid": "2.25.1"},
     {"decision": "MAYBE", "reader": "Dr A"},
     {"decision": "CONFIRMED", "reader": ""},
@@ -154,7 +158,63 @@ def test_a_review_is_announced_as_a_state_event(server, db):
     db.job("1.2.1", **POSITIVE)
 
     def review():
-        httpx.post(f"{server}/api/v1/studies/1.2.1/review", json={"decision": "REJECTED", "reader": "Dr A"})
+        httpx.post(f"{server}/api/v1/studies/1.2.1/review",
+                   json={"decision": "REJECTED", "reader": "Dr A", "reason": "NO_HEMORRHAGE"})
 
     received = [e for e in events(server, 3, during=review) if e[0] != "heartbeat"]
     assert received[0][0] == "state" and received[0][1]["review"]["decision"] == "REJECTED"
+
+
+@pytest.mark.parametrize("volumes, total, priority", [
+    ({"HEMORRHAGE": 12.5}, 12.5, "URGENT"),
+    ({"HEMORRHAGE": 45.0}, 45.0, "CRITICAL"),
+    ({"IPH": 8.0, "EDH": 2.0}, 10.0, "CRITICAL"),
+])
+def test_a_large_or_epidural_hemorrhage_is_critical(client, db, volumes, total, priority):
+    db.job("1.2.1", **{**POSITIVE, "volumes_ml": volumes, "total_volume_ml": total})
+    assert client.get("/api/v1/studies/1.2.1").json()["priority"] == priority
+
+
+@pytest.mark.parametrize("job, reason, status", [
+    (POSITIVE, "NO_HEMORRHAGE", 200),
+    (NEGATIVE, "MISSED_HEMORRHAGE", 200),
+    (POSITIVE, "MISSED_HEMORRHAGE", 409),
+    (NEGATIVE, "NO_HEMORRHAGE", 409),
+])
+def test_a_rejection_names_what_the_ai_got_wrong(client, db, job, reason, status):
+    db.job("1.2.1", **job)
+    response = client.post("/api/v1/studies/1.2.1/review",
+                           json={"decision": "REJECTED", "reader": "Dr A", "reason": reason})
+    assert response.status_code == status
+    if status == 200:
+        assert response.json()["review"]["reason"] == reason
+
+
+def test_metrics_count_findings_reviews_subtypes_and_latency(client, db):
+    now = datetime.now(timezone.utc)
+    db.job("1.2.1", **{**POSITIVE, "volumes_ml": {"IPH": 40.0, "IVH": 2.0}, "total_volume_ml": 42.0},
+           last_instance_at=now - timedelta(seconds=630), finished_at=now - timedelta(seconds=600),
+           received_at=now - timedelta(seconds=640))
+    db.job("1.2.2", **NEGATIVE, last_instance_at=now - timedelta(seconds=310), finished_at=now - timedelta(seconds=300),
+           received_at=now - timedelta(seconds=320))
+    db.job("1.2.3", **POSITIVE, last_instance_at=now - timedelta(seconds=220), finished_at=now - timedelta(seconds=200),
+           received_at=now - timedelta(seconds=230))
+    db.job("1.2.4", state="FAILED")
+    for study, body in (("1.2.1", {"decision": "CONFIRMED"}), ("1.2.2", {"decision": "REJECTED", "reason": "MISSED_HEMORRHAGE"}),
+                        ("1.2.3", {"decision": "CORRECTED", "fixSeriesUid": "2.25.9"})):
+        assert client.post(f"/api/v1/studies/{study}/review", json={"reader": "Dr A", **body}).status_code == 200
+    metrics = client.get("/api/v1/metrics").json()
+    assert metrics["studies"] == {"total": 4, "positive": 2, "negative": 1, "critical": 1, "failed": 1, "skipped": 0,
+                                  "pending": 0}
+    assert metrics["subtypes"] == {"HEMORRHAGE": 1, "IPH": 1, "IVH": 1}
+    assert metrics["reviews"] == {"reviewed": 3, "CONFIRMED": 1, "CORRECTED": 1, "NO_HEMORRHAGE": 0,
+                                  "MISSED_HEMORRHAGE": 1}
+    assert metrics["rates"] == {"confirmed": pytest.approx(1 / 3), "corrected": pytest.approx(1 / 3),
+                                "rejected": pytest.approx(1 / 3), "reviewed": 1.0}
+    ai = metrics["latencySeconds"]["ai"]
+    assert (ai["n"], ai["median"], ai["max"]) == (3, pytest.approx(20, abs=1), pytest.approx(30, abs=1))
+    to_review = metrics["latencySeconds"]
+    assert to_review["toReviewPositive"]["n"] == 2 and to_review["toReviewNegative"]["n"] == 1
+    assert to_review["toReviewPositive"]["max"] == pytest.approx(640, abs=5)
+    assert client.get("/api/v1/metrics", params={"since": (now - timedelta(seconds=250)).isoformat()}).json()[
+        "studies"]["total"] == 2

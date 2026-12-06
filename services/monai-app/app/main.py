@@ -15,7 +15,7 @@ from monailabel.tasks.activelearning.random import Random
 
 from lib.hemorrhage import LABELS, HemorrhageInfer, HemorrhageTrain
 from lib.registry import Registry
-from lib.research import Orthanc, ResearchDatastore
+from lib.research import Orthanc, Priority, ResearchDatastore
 
 APPROVED, DEV = "hemorrhage_approved", "hemorrhage_dev"
 
@@ -60,4 +60,4 @@ class MyApp(MONAILabelApp):
             datasets_root=self.conf.get("datasets", "/datasets"), description="Train on the reviewed labels")}
 
     def init_strategies(self):
-        return {"first": First(), "random": Random()} if DEV in self.models else {}
+        return {"priority": Priority(), "first": First(), "random": Random()} if DEV in self.models else {}

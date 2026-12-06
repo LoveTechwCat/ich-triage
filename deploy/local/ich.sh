@@ -86,6 +86,8 @@ cmd_init() {
     set_line ARC_JAVA_HEAP 1g servers.env
     set_line AI_PROFILE mock servers.env
     set_line AI_SEGMENT_URL http://mock-ai:8000/infer/hemorrhage_approved servers.env
+    # The mock gives each CT-ICH slice its recorded subtype, so the worklist shows subtypes and critical studies.
+    set_line AI_LABEL_TABLE subtypes servers.env
     set_line CTICH_DATA_DIR "$data_dir" servers.env
     # Container port of the research Orthanc: the gateway reaches it on the shared network, not through the host.
     set_line RESEARCH_URL http://ich-research:8042 servers.env

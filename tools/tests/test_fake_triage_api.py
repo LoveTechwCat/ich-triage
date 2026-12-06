@@ -69,7 +69,9 @@ def test_review_is_stored(api):
     status, result = call(f"{api}/api/v1/studies/{UID}/review", {"decision": "CONFIRMED", "reader": "Test^Reader"})
     assert status == 200 and result["review"]["decision"] == "CONFIRMED"
     assert call(f"{api}/api/v1/studies/{UID}/review", {"decision": "CORRECTED", "reader": "R"})[0] == 400
-    assert call(f"{api}/api/v1/studies/2.25.9/review", {"decision": "REJECTED", "reader": "R"})[0] == 404
+    assert call(f"{api}/api/v1/studies/{UID}/review", {"decision": "REJECTED", "reader": "R"})[0] == 400
+    assert call(f"{api}/api/v1/studies/2.25.9/review",
+                {"decision": "REJECTED", "reader": "R", "reason": "NO_HEMORRHAGE"})[0] == 404
 
 
 def test_events_start_with_a_heartbeat_then_carry_results(api):

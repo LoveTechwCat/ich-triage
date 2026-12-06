@@ -1,7 +1,9 @@
 """MONAI Label datastore on the research Orthanc, which holds only de-identified CT series and every SEG label version.
 
-Each SEG series carries one Orthanc label with its status: draft (an AI result), unreviewed (a person's save) or
-reviewed (picked by a reviewer for training). Author, role and drafting model are Orthanc user metadata.
+Each SEG series carries one Orthanc label with its status: draft (an AI result), unreviewed (a person's save, or an
+AI mask a radiologist confirmed) or reviewed (picked by a reviewer for training). Author, role, drafting model and
+the radiologist's decision are Orthanc user metadata. A CT series without a mask carries no-hemorrhage (a negative
+case, with a status like a SEG) or needs-annotation (a hemorrhage the AI missed, first in the annotation queue).
 
 Usage (inside the research MONAI Label container): python research.py list | review <SEG SeriesInstanceUID>
 """
@@ -20,11 +22,13 @@ from monailabel.datastore.local import LocalDatastore
 from monailabel.datastore.utils.convert import dicom_seg_to_itk_image
 from monailabel.datastore.utils.dicom import dicom_web_download_series
 from monailabel.interfaces.datastore import DefaultLabelTag
+from monailabel.interfaces.tasks.strategy import Strategy
 
 logger = logging.getLogger(__name__)
 
 DRAFT, UNREVIEWED, REVIEWED = "draft", "unreviewed", "reviewed"
 STATUSES = (DRAFT, UNREVIEWED, REVIEWED)
+NO_HEMORRHAGE, NEEDS_ANNOTATION = "no-hemorrhage", "needs-annotation"
 
 
 class Orthanc:
@@ -57,6 +61,12 @@ class Orthanc:
             })
         return sorted(versions, key=lambda v: v["saved"])
 
+    def ct_labels(self):
+        """CT SeriesInstanceUID -> its Orthanc labels."""
+        query = {"Level": "Series", "Query": {"Modality": "CT"}, "Expand": True}
+        return {s["MainDicomTags"]["SeriesInstanceUID"]: set(s.get("Labels", []))
+                for s in self.call("POST", "/tools/find", json=query)}
+
     def mark(self, seg_uid, status, **metadata):
         found = self.call("POST", "/tools/lookup", data=seg_uid)
         series_id = next(r["ID"] for r in found if r["Type"] == "Series")
@@ -74,8 +84,11 @@ class ResearchDatastore(DICOMWebDatastore):
         super().__init__(client, search_filter={"Modality": "CT"}, cache_path=cache_path)
 
     def get_labeled_images(self, label_tag=None, labels=None):
-        """A CT counts as labeled once a person has saved a label for it; a draft alone does not."""
-        return sorted({v["image"] for v in self.orthanc.label_versions() if v["status"] != DRAFT})
+        """A CT counts as labeled once a person has saved a label for it, or a radiologist found no hemorrhage;
+        a draft alone does not."""
+        people = {v["image"] for v in self.orthanc.label_versions() if v["status"] != DRAFT}
+        negatives = {uid for uid, found in self.orthanc.ct_labels().items() if NO_HEMORRHAGE in found}
+        return sorted(people | negatives)
 
     def get_image_uri(self, image_id):
         if image_id not in self.list_images():
@@ -98,9 +111,20 @@ class ResearchDatastore(DICOMWebDatastore):
     def freeze_reviewed(self, dataset_dir):
         """Copies the newest reviewed label of each CT, with the CT, into dataset_dir and returns the datalist."""
         reviewed = {v["image"]: v for v in self.orthanc.label_versions() if v["status"] == REVIEWED}
+        negatives = sorted(uid for uid, found in self.orthanc.ct_labels().items()
+                           if NO_HEMORRHAGE in found and REVIEWED in found and uid not in reviewed)
         for sub in ("images", "labels"):
             os.makedirs(os.path.join(dataset_dir, sub))
         datalist = []
+        for image_id in negatives:
+            image = os.path.join(dataset_dir, "images", f"{image_id}.nii.gz")
+            label = os.path.join(dataset_dir, "labels", f"{image_id}.nii.gz")
+            shutil.copyfile(DICOMWebDatastore.get_image_uri(self, image_id), image)
+            ct = sitk.ReadImage(image)
+            empty = sitk.Image(ct.GetSize(), sitk.sitkUInt8)
+            empty.CopyInformation(ct)
+            sitk.WriteImage(empty, label)
+            datalist.append({"image": image, "label": label})
         for image_id, version in sorted(reviewed.items()):
             image_uri = DICOMWebDatastore.get_image_uri(self, image_id)
             image = os.path.join(dataset_dir, "images", f"{image_id}.nii.gz")
@@ -108,7 +132,8 @@ class ResearchDatastore(DICOMWebDatastore):
             shutil.copyfile(image_uri, image)
             shutil.move(self._seg_on_grid(version["seg"], image_uri), label)
             datalist.append({"image": image, "label": label})
-        manifest = {"created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cases": list(reviewed.values())}
+        manifest = {"created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cases": list(reviewed.values()),
+                    "negatives": negatives}
         with open(os.path.join(dataset_dir, "manifest.json"), "w") as f:
             json.dump(manifest, f, indent=2)
         return datalist
@@ -141,6 +166,20 @@ class ResearchDatastore(DICOMWebDatastore):
         return output
 
 
+class Priority(Strategy):
+    """Next CT to annotate: a hemorrhage a radiologist found the AI missed comes first, then the others in order."""
+
+    def __init__(self):
+        super().__init__("Missed hemorrhages first")
+
+    def __call__(self, request, datastore):
+        images = datastore.get_unlabeled_images(request.get("label_tag"), request.get("labels"))
+        if not images:
+            return None
+        flagged = datastore.orthanc.ct_labels()
+        return {"id": min(images, key=lambda image: (NEEDS_ANNOTATION not in flagged.get(image, set()), image))}
+
+
 def orthanc_from_env():
     session = requests.Session()
     session.auth = (os.environ["MONAI_LABEL_DATASTORE_USERNAME"], os.environ["MONAI_LABEL_DATASTORE_PASSWORD"])
@@ -148,7 +187,7 @@ def orthanc_from_env():
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="List label versions, or mark one as reviewed.")
+    parser = argparse.ArgumentParser(description="List label versions, or mark one (a SEG, or a no-hemorrhage CT) as reviewed.")
     parser.add_argument("command", choices=["list", "review"])
     parser.add_argument("seg", nargs="?")
     args = parser.parse_args()

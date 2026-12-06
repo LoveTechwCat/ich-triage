@@ -17,7 +17,7 @@ services:
       ORTHANC__AUTHENTICATION_ENABLED: "true"
       ORTHANC__REGISTERED_USERS: '{"gateway": "${RESEARCH_GATEWAY_PASSWORD:?run generate-env.sh}", "monai": "${RESEARCH_MONAI_PASSWORD:?run generate-env.sh}"}'
       ORTHANC__DICOM_WEB__ENABLE: "true"
-      ORTHANC__USER_METADATA: '{"Author": 1024, "Role": 1025, "DraftModel": 1026, "ReviewedAt": 1027}'
+      ORTHANC__USER_METADATA: '{"Author": 1024, "Role": 1025, "DraftModel": 1026, "ReviewedAt": 1027, "Decision": 1028, "Reason": 1029}'
     volumes:
       # shortcut: SQLite index and files on local disk; use the PostgreSQL cluster and the research bucket before production.
       - ${DATA_ROOT:?run generate-env.sh}/medical-ai-research/orthanc:/var/lib/orthanc/db

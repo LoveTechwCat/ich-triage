@@ -116,6 +116,19 @@
        </widget>
       </item>
       <item>
+       <widget class="QLabel" name="alertLabel">
+        <property name="toolTip">
+         <string>A critical AI result: a large volume or a critical subtype. Open the study to clear it.</string>
+        </property>
+        <property name="styleSheet">
+         <string>background: #cf222e; color: white; font-weight: bold; padding: 4px;</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QTableWidget" name="studiesTable">
         <property name="minimumSize">
          <size>

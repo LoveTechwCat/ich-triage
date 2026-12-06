@@ -108,6 +108,7 @@ function Invoke-Init {
             $text = $text -replace "(?m)^ARC_JAVA_HEAP=.*", "ARC_JAVA_HEAP=1g"
             $text = $text -replace "(?m)^AI_PROFILE=.*", "AI_PROFILE=mock"
             $text = $text -replace "(?m)^AI_SEGMENT_URL=.*", "AI_SEGMENT_URL=http://mock-ai:8000/infer/hemorrhage_approved"
+            $text = $text -replace "(?m)^AI_LABEL_TABLE=.*", "AI_LABEL_TABLE=subtypes"
             $text = $text -replace "(?m)^CTICH_DATA_DIR=.*", "CTICH_DATA_DIR=$data"
             $text = $text -replace "(?m)^RESEARCH_URL=.*", "RESEARCH_URL=http://host.docker.internal:8043"
             [IO.File]::WriteAllText((Join-Path $Staging "servers.env"), $text.Replace("`r`n", "`n"))

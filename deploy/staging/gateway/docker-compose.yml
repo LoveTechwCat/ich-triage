@@ -84,6 +84,9 @@ services:
       - "${BIND_ADDRESS:-0.0.0.0}:${TRIAGE_API_PORT:-8090}:8090"
     environment:
       DATABASE_URL: postgresql://triage_api:${TRIAGE_API_DB_PASSWORD:?run generate-env.sh}@${DATABASE_HOST}:${DB_PORT:-5432}/ai
+      # A positive study is CRITICAL from this total volume, or with any of these subtype codes.
+      CRITICAL_MIN_ML: ${CRITICAL_MIN_ML:-30}
+      CRITICAL_SUBTYPES: ${CRITICAL_SUBTYPES:-EDH}
     logging: *logging
 
   # MONAI Label inference server: only hemorrhage_approved, an empty datastore, the registry read-only.
@@ -107,6 +110,7 @@ services:
     image: medical-ai/mock-ai:0.1
     restart: unless-stopped
     profiles: [mock]
+    command: ["--dataset", "/data", "--labels", "${AI_LABEL_TABLE:-binary}"]
     volumes:
       - ${CTICH_DATA_DIR:-/nonexistent}:/data:ro
     logging: *logging

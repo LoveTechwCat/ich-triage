@@ -6,11 +6,11 @@ The MONAI Label app for intracranial hemorrhage. One app holds two models and ru
 
 ## Architecture block
 
-AI inference (VLAN 30) and AI research (VLAN 40, server at the HCMUT lab). Design: [D11](https://jikei25.github.io/ich-architecture/decisions.html#d11), [D12](https://jikei25.github.io/ich-architecture/decisions.html#d12), [two servers](https://jikei25.github.io/ich-architecture/slicer.html#servers).
+AI inference (VLAN 30) and AI research (VLAN 40, the research server in the hospital). Design: [D11](https://jikei25.github.io/ich-architecture/decisions.html#d11), [D12](https://jikei25.github.io/ich-architecture/decisions.html#d12), [two servers](https://jikei25.github.io/ich-architecture/slicer.html#servers).
 
 | | Inference server | Research server |
 |---|---|---|
-| Runs at | The hospital, VLAN 30, inference GPU | The HCMUT lab, the AI team's GPU; a site-to-site VPN opens only VLAN 40 |
+| Runs at | The hospital, VLAN 30, inference GPU | The hospital, VLAN 40, the research GPU; it reaches only the research Orthanc and the registry |
 | Called by | AI worker only | 3D Slicer with the MONAILabel extension, on annotation PCs |
 | Model | `hemorrhage_approved`, the approved registry version, never trained | `hemorrhage_dev`, with trainer and active learning |
 | Datastore (`--studies`) | Empty folder; the upload is deleted after the response | Research Orthanc over DICOMweb (de-identified CT, every label version); a cache cleared nightly |
@@ -21,6 +21,7 @@ AI inference (VLAN 30) and AI research (VLAN 40, server at the HCMUT lab). Desig
 - `POST /infer/hemorrhage_approved?output=image`, multipart field `file` (the AI worker's NIfTI volume). Returns a mask on the same grid, with the model version in its NIfTI header (`descrip` "hemorrhage <version>").
 - `GET /info/`: lists `hemorrhage_approved` with its `version` only while an approved model exists; the AI worker reports the inference server as down otherwise.
 - `POST /infer/hemorrhage_dev`, `POST /activelearning/{strategy}`, `PUT /datastore/label`, `POST /train/hemorrhage_dev` (research server only).
+- Annotation queue: strategy `priority` (listed first) gives the next CT without a label, a CT with Orthanc label `needs-annotation` first (a hemorrhage a radiologist found the AI missed); `first` and `random` remain. A CT labelled `no-hemorrhage` (a radiologist found none) counts as labelled, and once a reviewer marks it `reviewed` (`python research.py review <CT SeriesInstanceUID>`) it enters the training set with an empty label.
 - Model handoff: versioned bundles in the registry, with metrics, dataset version and approval status. Only an approved bundle becomes `hemorrhage_approved`.
 
 ## Device
@@ -35,7 +36,7 @@ docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD/services/monai-app/test_ap
   --entrypoint python medical-ai/monai-label:0.8.8 /test_app.py
 ```
 
-The mask keeps the input grid, `descrip` and `/info/` name the version, and the registry serves only the approved version.
+The mask keeps the input grid, `descrip` and `/info/` name the version, the registry serves only the approved version, and the annotation queue puts missed hemorrhages first.
 
 ## Status
 

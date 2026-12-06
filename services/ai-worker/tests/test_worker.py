@@ -224,3 +224,102 @@ def test_intake_takes_its_lock_again_after_a_reconnect(store, source, database_u
         held = conn.execute("""SELECT count(*) AS n FROM pg_locks
                                WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted""").fetchone()["n"]
     assert intake.jobs is fresh and held == 1
+
+
+def review(store, decision, reason=None, reader="Doe^Jane"):
+    study = store.conn.execute("SELECT study_instance_uid FROM jobs WHERE kind = 'AI'").fetchone()["study_instance_uid"]
+    store.conn.execute("INSERT INTO reviews (study_instance_uid, decision, reader, reason) VALUES (%s, %s, %s, %s)",
+                       (study, decision, reader, reason))
+
+
+def file_reviews(worker, store):
+    worker.reviews_once(store)
+    return store.conn.execute("SELECT * FROM reviews ORDER BY id DESC LIMIT 1").fetchone()
+
+
+def research_series(research, modality):
+    return [sid for sid, s in research.series.items() if s["MainDicomTags"]["Modality"] == modality]
+
+
+def assert_no_patient_data(research):
+    for data in research.instances.values():
+        assert b"TEST-001" not in data and b"TEST001" not in data and b"Doe" not in data
+
+
+def test_a_confirmed_ai_mask_reaches_research_as_a_radiologist_label(store, source):
+    worker, _ = setup(store, source, research_select="none")
+    job = run(worker, store)
+    review(store, "CONFIRMED")
+    filed = file_reviews(worker, store)
+    assert filed["research"] == "copied, AI mask confirmed"
+    research = worker.research
+    [ct_id], [seg_id] = research_series(research, "CT"), research_series(research, "SEG")
+    assert research.labels[seg_id] == {"unreviewed"}
+    meta = research.meta[seg_id]
+    assert (meta["Role"], meta["Decision"], meta["DraftModel"]) == ("radiologist", "CONFIRMED", "hemorrhage_approved v1")
+    assert meta["Author"].startswith("reader-")
+    copy = research.datasets(seg_id)[0]
+    assert copy.SeriesInstanceUID == pseudonym_uid(job["seg_series_instance_uid"], KEY.encode())
+    assert copy.SegmentSequence[0].SegmentAlgorithmType == "AUTOMATIC"
+    referenced = {f.DerivationImageSequence[0].SourceImageSequence[0].ReferencedSOPInstanceUID
+                  for f in copy.PerFrameFunctionalGroupsSequence}
+    assert referenced <= {ds.SOPInstanceUID for ds in research.datasets(ct_id)}
+    assert int(copy.pixel_array.sum()) == int(lesion().sum())
+    assert_no_patient_data(research)
+
+
+@pytest.mark.parametrize("decision, reason, mask", [
+    ("REJECTED", "NO_HEMORRHAGE", None),
+    ("CONFIRMED", None, np.zeros(SHAPE, np.uint8)),
+], ids=["false-positive", "confirmed-negative"])
+def test_a_study_without_hemorrhage_is_filed_as_a_negative_case(store, source, decision, reason, mask):
+    worker, _ = setup(store, source, mask=mask, research_select="none")
+    run(worker, store)
+    review(store, decision, reason)
+    assert file_reviews(worker, store)["research"] == "copied, no hemorrhage"
+    research = worker.research
+    [ct_id] = research_series(research, "CT")
+    assert research_series(research, "SEG") == []
+    assert research.labels[ct_id] == {"no-hemorrhage", "unreviewed"}
+    assert research.meta[ct_id]["Decision"] == decision and research.meta[ct_id]["Role"] == "radiologist"
+    assert_no_patient_data(research)
+
+
+def test_a_missed_hemorrhage_is_queued_for_annotation(store, source):
+    worker, _ = setup(store, source, mask=np.zeros(SHAPE, np.uint8), research_select="none")
+    run(worker, store)
+    review(store, "REJECTED", "MISSED_HEMORRHAGE")
+    assert file_reviews(worker, store)["research"] == "copied, needs annotation"
+    [ct_id] = research_series(worker.research, "CT")
+    assert worker.research.labels[ct_id] == {"needs-annotation"}
+    assert worker.research.meta[ct_id]["Reason"] == "MISSED_HEMORRHAGE"
+
+
+@pytest.mark.parametrize("decision, reason, research_on, outcome", [
+    ("CONFIRMED", None, False, "research copy disabled"),
+    ("CORRECTED", None, True, "copied by the FIX job"),
+    ("REJECTED", None, True, "no reason given"),
+])
+def test_reviews_that_add_nothing_to_research_are_closed(store, source, decision, reason, research_on, outcome):
+    worker, _ = setup(store, source, **({"research_select": "none"} if research_on else {}))
+    run(worker, store)
+    review(store, decision, reason)
+    assert file_reviews(worker, store)["research"] == outcome
+    assert worker.research is None or worker.research.instances == {}
+
+
+def test_a_failed_review_copy_is_tried_again_and_filed_once(store, source):
+    worker, _ = setup(store, source, research_select="none")
+    run(worker, store)
+    review(store, "CONFIRMED")
+    store_copy = worker.research.store
+    worker.research.store = lambda data: (_ for _ in ()).throw(requests.ConnectionError("research down"))
+    pending = file_reviews(worker, store)
+    assert (pending["research"], pending["research_attempts"]) == (None, 1)
+    assert pending["research_retry_at"] is not None
+    worker.research.store = store_copy
+    store.conn.execute("UPDATE reviews SET research_retry_at = now()")
+    assert file_reviews(worker, store)["research"] == "copied, AI mask confirmed"
+    stored = len(worker.research.instances)
+    file_reviews(worker, store)
+    assert len(worker.research.instances) == stored

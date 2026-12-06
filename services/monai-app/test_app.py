@@ -53,6 +53,45 @@ def test_registry_serves_only_the_approved_version():
         assert registry.versions() == ["v1", "v2"]
 
 
+class FakeSession:
+    """Answers the research Orthanc's /tools/find for CT series with the given labels."""
+
+    def __init__(self, labels):
+        self.labels = labels
+
+    def request(self, method, url, **kwargs):
+        series = [{"MainDicomTags": {"SeriesInstanceUID": uid}, "Labels": sorted(labels)}
+                  for uid, labels in self.labels.items()]
+
+        class Response:
+            headers = {"content-type": "application/json"}
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return series
+        return Response()
+
+
+def test_the_annotation_queue_puts_missed_hemorrhages_first():
+    from lib.research import Orthanc, Priority
+    orthanc = Orthanc("http://research", FakeSession({"1.1": set(), "1.2": {"needs-annotation"},
+                                                    "1.3": {"no-hemorrhage", "unreviewed"}, "1.4": set()}))
+
+    class Datastore:
+        def __init__(self):
+            self.orthanc = orthanc
+
+        def get_unlabeled_images(self, label_tag=None, labels=None):
+            return ["1.4", "1.1", "1.2"]
+
+    assert orthanc.ct_labels()["1.3"] == {"no-hemorrhage", "unreviewed"}
+    assert Priority()({}, Datastore()) == {"id": "1.2"}
+    Datastore.get_unlabeled_images = lambda self, label_tag=None, labels=None: ["1.4", "1.1"]
+    assert Priority()({}, Datastore()) == {"id": "1.1"}
+
+
 if __name__ == "__main__":
     for name, check in list(globals().items()):
         if name.startswith("test_"):

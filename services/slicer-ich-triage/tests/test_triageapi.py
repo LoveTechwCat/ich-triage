@@ -163,7 +163,7 @@ def test_event_stream_stops_at_once(server):
 def test_ai_text_leaves_out_a_volume_it_does_not_have():
     assert api.ai_text(_result("a", finding="POSITIVE"), paused=False) == "Hemorrhage suspected"
     with_parts = api.StudyResult("a", "DONE", finding="POSITIVE", volumes_ml={"IPH": 2.0, "SDH": 1.5})
-    assert api.ai_text(with_parts, paused=False) == "Hemorrhage suspected, 3.5 mL"
+    assert api.ai_text(with_parts, paused=False) == "Hemorrhage suspected, 3.5 mL (IPH 2.0, SDH 1.5)"
 
 
 def test_health_503_still_gives_the_health_body():
@@ -191,3 +191,30 @@ def test_health_503_still_gives_the_health_body():
     beat = api.Heartbeat()
     beat.beat(health)
     assert health["worker"] == "down" and beat.paused()
+
+
+def test_critical_studies_come_first_and_say_why():
+    studies = [_study("urgent", "20261203"), _study("critical", "20261201"), _study("neg", "20261204")]
+    results = {
+        "urgent": _result("urgent", finding="POSITIVE", volume=5.0),
+        "critical": api.StudyResult("critical", "DONE", finding="POSITIVE", priority="CRITICAL", total_volume_ml=10.0,
+                                    volumes_ml={"IPH": 8.0, "EDH": 2.0}),
+        "neg": _result("neg", finding="NEGATIVE"),
+    }
+    rows = api.build_worklist(studies, results, paused=False)
+    assert [r.study.study_uid for r in rows] == ["critical", "urgent", "neg"]
+    assert rows[0].ai_text == "Critical: hemorrhage suspected, 10.0 mL (IPH 8.0, EDH 2.0)"
+
+
+def test_a_rejection_says_what_the_ai_got_wrong(server):
+    _, url = server
+    push(url, {"studyInstanceUid": UID, "state": "DONE", "finding": "NEGATIVE", "priority": "ROUTINE"})
+    result = api.get_result(url, UID)
+    assert api.reject_reason(result) == "MISSED_HEMORRHAGE"
+    reviewed = api.post_review(url, UID, "REJECTED", "Test^Reader", reason="MISSED_HEMORRHAGE")
+    assert reviewed.review.reason == "MISSED_HEMORRHAGE"
+    assert api.ai_text(reviewed, paused=False) == "No hemorrhage found (hemorrhage missed)"
+    assert api.reject_reason(api.StudyResult(UID, "DONE", finding="POSITIVE")) == "NO_HEMORRHAGE"
+    assert api.reject_reason(api.StudyResult(UID, "FAILED")) is None
+    with pytest.raises(api.TriageApiError):
+        api.post_review(url, UID, "REJECTED", "Test^Reader")

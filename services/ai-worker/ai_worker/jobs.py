@@ -16,6 +16,7 @@ CHANNEL = "ai_events"
 TERMINAL = ("DONE", "FAILED", "SKIPPED")
 SCHEMA_LOCK = 7_201_001
 INTAKE_LOCK = 7_201_002
+REVIEWS_LOCK = 7_201_003
 
 
 def connect(url):
@@ -171,6 +172,28 @@ class Jobs:
         row = self.conn.execute("SELECT model_version FROM jobs WHERE series_instance_uid = %s",
                                 (series_uid,)).fetchone()
         return row["model_version"] if row else None
+
+    def pending_reviews(self, limit=20):
+        """Reviews not yet filed on the research Orthanc, oldest first, leaving out those waiting for a retry."""
+        return self.conn.execute(
+            """SELECT * FROM reviews WHERE research IS NULL
+                   AND (research_retry_at IS NULL OR research_retry_at <= now())
+               ORDER BY id LIMIT %s""", (limit,)).fetchall()
+
+    def file_review(self, review_id, research):
+        self.conn.execute("UPDATE reviews SET research = %s, research_retry_at = NULL WHERE id = %s",
+                          (research, review_id))
+
+    def retry_review(self, review_id, attempts, delay_seconds):
+        self.conn.execute(
+            """UPDATE reviews SET research_attempts = %s, research_retry_at = now() + make_interval(secs => %s)
+               WHERE id = %s""", (attempts, delay_seconds, review_id))
+
+    def ai_job_of(self, study_uid):
+        """The finished AI job that speaks for a study: a positive result first, then the newest."""
+        return self.conn.execute(
+            """SELECT * FROM jobs WHERE kind = 'AI' AND state = 'DONE' AND study_instance_uid = %s
+               ORDER BY finding = 'POSITIVE' DESC, finished_at DESC LIMIT 1""", (study_uid,)).fetchone()
 
     def cursor(self):
         row = self.conn.execute("SELECT last_change FROM intake_cursor WHERE id = 1").fetchone()

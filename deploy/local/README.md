@@ -31,7 +31,7 @@ python tools\ctich_prepare.py extract --zip $HOME\Downloads\CT-ICH-PhysioNet.zip
 .\deploy\local\ich.ps1 init -DataDir D:\data\CT-ICH-PhysioNet
 ```
 
-`init` writes `deploy/staging/servers.env` for one machine (every host `host.docker.internal`, ports on 127.0.0.1, PACS web on 8080, mock AI, research copies on) and runs `generate-env.sh`, which creates `secrets.env` once. Both files stay out of git. Keep a copy of `secrets.env`: the databases and buckets use its passwords. To reuse the settings of an existing stack, `init -ImportFrom <folder with servers.env and secrets.env>`.
+`init` writes `deploy/staging/servers.env` for one machine (every host `host.docker.internal`, ports on 127.0.0.1, PACS web on 8080, mock AI with subtypes, research copies on) and runs `generate-env.sh`, which creates `secrets.env` once. Both files stay out of git. Keep a copy of `secrets.env`: the databases and buckets use its passwords. To reuse the settings of an existing stack, `init -ImportFrom <folder with servers.env and secrets.env>`.
 
 Then:
 

@@ -200,6 +200,56 @@
         }
       }
     },
+    "/api/v1/metrics": {
+      "get": {
+        "summary": "Metrics",
+        "description": "How the system performs in practice: findings, review decisions and their rates, subtypes, latency.",
+        "operationId": "metrics_api_v1_metrics_get",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only studies the AI received at or after this time",
+              "title": "Since"
+            },
+            "description": "Only studies the AI received at or after this time"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Metrics"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/events": {
       "get": {
         "summary": "Events",
@@ -286,13 +336,131 @@
         ],
         "title": "Health"
       },
+      "Latency": {
+        "properties": {
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "p90": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P90"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          }
+        },
+        "type": "object",
+        "required": [
+          "n",
+          "median",
+          "p90",
+          "max"
+        ],
+        "title": "Latency"
+      },
+      "Metrics": {
+        "properties": {
+          "studies": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Studies",
+            "description": "Studies the AI received: total, positive, negative, critical, failed, skipped, pending (queued or running)"
+          },
+          "subtypes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Subtypes",
+            "description": "Positive studies with a volume for each subtype code"
+          },
+          "reviews": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Reviews",
+            "description": "Latest review per study: reviewed, CONFIRMED, CORRECTED, and the REJECTED reasons"
+          },
+          "rates": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Rates",
+            "description": "confirmed, corrected, rejected: share of reviewed studies; reviewed: share of studies with a finding"
+          },
+          "latencySeconds": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Latency"
+            },
+            "type": "object",
+            "title": "Latencyseconds",
+            "description": "ai: last CT instance on the gateway to the result; toReviewPositive, toReviewNegative: study received by the AI to its first review"
+          }
+        },
+        "type": "object",
+        "required": [
+          "studies",
+          "subtypes",
+          "reviews",
+          "rates",
+          "latencySeconds"
+        ],
+        "title": "Metrics"
+      },
       "Priority": {
         "type": "string",
         "enum": [
+          "CRITICAL",
           "URGENT",
           "ROUTINE"
         ],
         "title": "Priority"
+      },
+      "Reason": {
+        "type": "string",
+        "enum": [
+          "NO_HEMORRHAGE",
+          "MISSED_HEMORRHAGE"
+        ],
+        "title": "Reason"
       },
       "Review": {
         "properties": {
@@ -319,6 +487,17 @@
             ],
             "title": "Fixseriesuid",
             "description": "The radiologist's corrected SEG series; set only with CORRECTED"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the AI got wrong; set only with REJECTED"
           }
         },
         "type": "object",
@@ -364,6 +543,17 @@
               }
             ],
             "title": "Comment"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required with REJECTED: NO_HEMORRHAGE for a positive result without hemorrhage, MISSED_HEMORRHAGE for a negative result that missed one"
           }
         },
         "type": "object",
@@ -429,7 +619,7 @@
                 "type": "null"
               }
             ],
-            "description": "URGENT when POSITIVE, ROUTINE when NEGATIVE"
+            "description": "CRITICAL when POSITIVE with a large volume or a critical subtype, otherwise URGENT when POSITIVE, ROUTINE when NEGATIVE"
           },
           "totalVolumeMl": {
             "anyOf": [

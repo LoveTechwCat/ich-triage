@@ -35,6 +35,7 @@ class Review:
     reader: str = ""
     at: str = ""
     fix_series_uid: str = ""
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,7 @@ def parse_result(data: object) -> StudyResult:
     review = data.get("review")
     if isinstance(review, dict) and review.get("decision") in DECISIONS:
         review = Review(review["decision"], str(review.get("reader") or ""), str(review.get("at") or ""),
-                        str(review.get("fixSeriesUid") or ""))
+                        str(review.get("fixSeriesUid") or ""), str(review.get("reason") or ""))
     else:
         review = None
     total = data.get("totalVolumeMl")
@@ -73,7 +74,7 @@ def parse_result(data: object) -> StudyResult:
         study_uid=str(data["studyInstanceUid"]),
         state=state,
         finding=data.get("finding") if data.get("finding") in ("POSITIVE", "NEGATIVE") else None,
-        priority=data.get("priority") if data.get("priority") in ("URGENT", "ROUTINE") else None,
+        priority=data.get("priority") if data.get("priority") in ("CRITICAL", "URGENT", "ROUTINE") else None,
         total_volume_ml=float(total) if isinstance(total, (int, float)) else None,
         volumes_ml={str(k): float(v) for k, v in volumes.items() if isinstance(v, (int, float))} if isinstance(volumes, dict) else {},
         model_version=str(data.get("modelVersion") or ""),
@@ -144,12 +145,14 @@ def get_result(url: str | None, study_uid: str, timeout: float = DEFAULT_TIMEOUT
 
 
 def post_review(url: str | None, study_uid: str, decision: str, reader: str, fix_series_uid: str = "",
-                timeout: float = DEFAULT_TIMEOUT_SECONDS) -> StudyResult:
+                timeout: float = DEFAULT_TIMEOUT_SECONDS, reason: str = "") -> StudyResult:
     if decision not in DECISIONS:
         raise ValueError(decision)
     body = {"decision": decision, "reader": reader}
     if fix_series_uid:
         body["fixSeriesUid"] = fix_series_uid
+    if reason:
+        body["reason"] = reason
     data = _call(_base(url), "/studies/" + urllib.parse.quote(study_uid, safe="") + "/review", body, timeout)
     if data is None:
         raise TriageApiError("The AI never received this study, so it cannot be reviewed.")
@@ -271,25 +274,47 @@ def ai_text(result: StudyResult | None, paused: bool) -> str:
         volume = result.total_volume_ml if result.total_volume_ml is not None else sum(result.volumes_ml.values(), 0.0)
         known = result.total_volume_ml is not None or bool(result.volumes_ml)
         text = f"Hemorrhage suspected, {volume:.1f} mL" if known else "Hemorrhage suspected"
+        subtypes = [f"{code} {ml:.1f}" for code, ml in result.volumes_ml.items() if code != "HEMORRHAGE" and ml > 0]
+        if subtypes:
+            text += f" ({', '.join(subtypes)})"
+        if result.priority == "CRITICAL":
+            text = "Critical: " + text[0].lower() + text[1:]
     elif result.finding == "NEGATIVE":
         text = "No hemorrhage found"
     else:
         text = "AI result without a finding"
     if result.review:
-        text += f" ({result.review.decision.lower()})"
+        text += f" ({REVIEW_TEXT.get(result.review.reason or result.review.decision, result.review.decision.lower())})"
     return text
+
+
+REVIEW_TEXT = {"NO_HEMORRHAGE": "no hemorrhage", "MISSED_HEMORRHAGE": "hemorrhage missed"}
+
+
+def reject_reason(result: StudyResult | None) -> str | None:
+    """What a Reject means for this result: a positive without hemorrhage, or a negative that missed one."""
+    if not result or result.state != "DONE":
+        return None
+    return {"POSITIVE": "NO_HEMORRHAGE", "NEGATIVE": "MISSED_HEMORRHAGE"}.get(result.finding)
 
 
 def _raised(result: StudyResult | None) -> bool:
     return bool(result and result.state == "DONE" and result.finding == "POSITIVE" and result.review is None)
 
 
+def _rank(result: StudyResult | None) -> int:
+    if not _raised(result):
+        return 2
+    return 0 if result.priority == "CRITICAL" else 1
+
+
 def build_worklist(studies: list[StudySummary], results: dict[str, StudyResult], paused: bool) -> list[WorklistRow]:
-    """Unconfirmed positive studies first, then everything else; newest first in both.
+    """Unconfirmed critical studies first, then the other unconfirmed positives, then everything else; newest first
+    in each.
 
     The AI flag only moves a study up, never down (report, reading workflow), so a negative, queued or failed
     study keeps the place it would have without AI.
     """
     newest = sorted(studies, key=lambda s: (s.study_date, s.study_time), reverse=True)
     rows = [WorklistRow(s, results.get(s.study_uid), ai_text(results.get(s.study_uid), paused)) for s in newest]
-    return sorted(rows, key=lambda row: not _raised(row.result))
+    return sorted(rows, key=lambda row: _rank(row.result))

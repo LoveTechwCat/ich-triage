@@ -22,7 +22,8 @@ from urllib.parse import parse_qs, urlsplit
 
 STATES = {"QUEUED", "RUNNING", "DONE", "FAILED", "SKIPPED"}
 FINDINGS = {"POSITIVE", "NEGATIVE", None}
-PRIORITIES = {"URGENT", "ROUTINE", None}
+PRIORITIES = {"CRITICAL", "URGENT", "ROUTINE", None}
+REASONS = {"NO_HEMORRHAGE", "MISSED_HEMORRHAGE"}
 DECISIONS = {"CONFIRMED", "REJECTED", "CORRECTED"}
 STUDY_PATH = re.compile(r"^/api/v1/studies/([0-9.]+)(/review)?$")
 
@@ -44,7 +45,7 @@ def check_result(result: dict) -> dict:
     if result.get("finding") not in FINDINGS:
         raise BadRequest("finding must be POSITIVE, NEGATIVE or null")
     if result.get("priority") not in PRIORITIES:
-        raise BadRequest("priority must be URGENT, ROUTINE or null")
+        raise BadRequest("priority must be CRITICAL, URGENT, ROUTINE or null")
     volumes = result.get("volumesMl") or {}
     if not isinstance(volumes, dict) or not all(isinstance(v, (int, float)) for v in volumes.values()):
         raise BadRequest("volumesMl must map short codes to numbers")
@@ -84,12 +85,16 @@ class Store:
             raise BadRequest("reader is required")
         if body["decision"] == "CORRECTED" and not body.get("fixSeriesUid"):
             raise BadRequest("fixSeriesUid is required for CORRECTED")
+        if (body["decision"] == "REJECTED") != (body.get("reason") in REASONS):
+            raise BadRequest("reason (NO_HEMORRHAGE or MISSED_HEMORRHAGE) is required with REJECTED and only then")
         with self.lock:
             if uid not in self.results:
                 raise KeyError(uid)
             review = {"decision": body["decision"], "reader": body["reader"], "at": now()}
             if body.get("fixSeriesUid"):
                 review["fixSeriesUid"] = body["fixSeriesUid"]
+            if body.get("reason"):
+                review["reason"] = body["reason"]
             self.results[uid] = {**self.results[uid], "review": review}
             result = self.results[uid]
         self.publish("state", result)

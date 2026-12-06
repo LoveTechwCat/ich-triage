@@ -56,11 +56,13 @@ The SR is read with pydicom, not loaded into the scene. The SEG is loaded hidden
 
 ### Worklist and AI state
 
-"Refresh" lists the 50 newest PACS studies and joins the Triage API's result to each by Study Instance UID. Unconfirmed positive studies go first, in red; everything else keeps its date order, because the AI flag only moves a study up (report, reading workflow). The AI column reads "AI not run yet", "AI queued", "AI running", "Hemorrhage suspected, 30.7 mL", "No hemorrhage found", "No AI result" (failed) or "Not analysable" (skipped), with the review in brackets.
+"Refresh" lists the 50 newest PACS studies and joins the Triage API's result to each by Study Instance UID. Unconfirmed critical studies go first, on a red background, then the other unconfirmed positive studies, in red; everything else keeps its date order, because the AI flag only moves a study up (report, reading workflow). The AI column reads "AI not run yet", "AI queued", "AI running", "Hemorrhage suspected, 30.7 mL" with the volume of each subtype when the model gives subtypes ("(IPH 8.0, EDH 2.0)"), "Critical: hemorrhage suspected, ..." for a CRITICAL priority, "No hemorrhage found", "No AI result" (failed) or "Not analysable" (skipped), with the review in brackets.
 
 The event stream keeps it current: a new result updates its row, a study the list does not know yet triggers a new PACS search, and a result for the open study that had none loads its SR and SEG without reopening (late mask). With no heartbeat for 45 s, or a heartbeat that says the worker is down, the line above the list says "AI paused: studies are read in normal order" and studies without a result show "AI paused". Without a Triage API set, the AI column stays empty.
 
-Confirm and Reject post the review with the name in Reader.
+Confirm and Reject post the review with the name in Reader. Reject names what the AI got wrong: on a positive study the button reads "No hemorrhage" (reason `NO_HEMORRHAGE`), on a negative one "Hemorrhage missed" (`MISSED_HEMORRHAGE`). The AI worker files both decisions on the research Orthanc: a confirmed mask as a radiologist's label, a study without hemorrhage as a negative case, a missed hemorrhage first in the annotation queue.
+
+A `result` event with priority CRITICAL raises an alert once per study: a red banner above the list, a status bar message and a beep. Opening that study clears the banner.
 
 ### Radiologist fix
 
@@ -119,7 +121,7 @@ python -m pytest
 
 The fixture in [`tests/fixtures`](tests/fixtures) is a synthetic study in the DICOM JSON model, with no patient data; its README lists the sources of its shape.
 
-Slicer self-test (module registration in category "ICH", settings, Check connection against a fake PACS with one study and with none, with no server, and the button with an empty URL; the study list, Open study without a selection, a study without AI result; with the fake Triage API from `tools/`: the AI column, Confirm, "AI paused", and results arriving over the event stream; that loading an AI SEG never renders it in a view before the radiologist asks; and the correction: saved correction loaded hidden on Open, Open keeping an unsaved correction, a failed review retried without a second SEG, the correction colour and a single copy, hiding a saved correction, correcting again from the saved correction, and Close scene clearing the panel), headless:
+Slicer self-test (module registration in category "ICH", settings, Check connection against a fake PACS with one study and with none, with no server, and the button with an empty URL; the study list, Open study without a selection, a study without AI result; with the fake Triage API from `tools/`: the AI column, Confirm, "AI paused", and results arriving over the event stream; that loading an AI SEG never renders it in a view before the radiologist asks; and the correction: saved correction loaded hidden on Open, Open keeping an unsaved correction, a failed review retried without a second SEG, the correction colour and a single copy, hiding a saved correction, correcting again from the saved correction, and Close scene clearing the panel; Reject named by the finding, and the alert for a critical result), headless:
 
 ```powershell
 .\services\slicer-ich-triage\scripts\run-slicer-dev.ps1 -SelfTest

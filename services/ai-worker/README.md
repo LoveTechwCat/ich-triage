@@ -16,7 +16,8 @@ AI inference layer, VLAN 30 (the "task orchestrator" in the report). Holds no PA
 | Out to inference | `POST {AI_SEGMENT_URL}?output=image`, multipart `file=volume.nii.gz`; `GET /info/` | NIfTI volume (int16 HU, RAS affine); model version for the health report |
 | In from inference | HTTP response | Mask on the same grid, values from the label table, `descrip` "hemorrhage <version>" |
 | Out to PACS, via gateway | Orthanc REST `POST /instances`, then `/modalities/pacs/store` (C-STORE to `AI_RESULTS`) | AI SEG (series 900) then AI SR (series 901) |
-| Out to research | Orthanc REST on the research Orthanc | De-identified CT, AI draft (`draft`), radiologist fix (`unreviewed`, role `radiologist`) |
+| Out to research | Orthanc REST on the research Orthanc | De-identified CT, AI draft (`draft`), radiologist fix (`unreviewed`, role `radiologist`), the radiologist's review: confirmed AI mask (`unreviewed`, `Decision=CONFIRMED`), CT without hemorrhage (`no-hemorrhage`), CT to annotate (`needs-annotation`) |
+| In from Triage API | PostgreSQL table `reviews` | The radiologist's Confirm and Reject, filed on the research Orthanc once (column `research`) |
 | In from PACS | DICOM N-CREATE, Instance Availability Notification, called AE `AI_WORKER`, calling AE `DCM4CHEE` only, port 11115 | The instances of the study, sent after each export to the gateway |
 | Out to Triage API | PostgreSQL database `ai`, `NOTIFY ai_events` | Job state, result, timings; worker heartbeat with inference status |
 
@@ -47,6 +48,19 @@ States: QUEUED, RUNNING, DONE, FAILED, SKIPPED. Only intake runs on one worker a
 - Fail closed: the worker refuses to start when `RESEARCH_URL` is set and `DEID_KEY` is empty; a series with burned-in annotation is skipped before anything else.
 - Each slice is de-identified by the gateway (basic profile; Study, Series, SOP Instance and Frame of Reference UIDs and the patient replaced by an HMAC of `DEID_KEY`) before anything is sent. The mask is rebuilt as a SEG on the de-identified slices, so it references them.
 - A radiologist fix is never inferred. It is matched to its CT by the source image references in the fix, rebuilt on the de-identified CT (copied too, whether or not the case was selected), and stored as `unreviewed` with `Role=radiologist`, `Author` = a keyed pseudonym of the reader, and `DraftModel` = the model of the AI result it corrects. If `RESEARCH_URL` is empty the fix job is SKIPPED.
+
+### Reviews to research
+
+A thread (one worker at a time, advisory lock) files each new row of table `reviews` on the research Orthanc, with the de-identified CT, `Role=radiologist`, `Author` = the reader's keyed pseudonym, `Decision`, `Reason` and `DraftModel`:
+
+| Review | Research Orthanc | Use |
+|---|---|---|
+| CONFIRMED, positive | The AI SEG rebuilt on the de-identified CT, label `unreviewed` | A label a radiologist accepted; it ranks above an AI draft and below a correction |
+| CONFIRMED, negative, or REJECTED `NO_HEMORRHAGE` | The CT, labels `no-hemorrhage` and `unreviewed` | A case without hemorrhage: no mask to draw, an empty label once reviewed |
+| REJECTED `MISSED_HEMORRHAGE` | The CT, label `needs-annotation` | A hemorrhage the AI missed: first in the annotation queue of MONAI Label |
+| CORRECTED | Nothing here | The FIX job already copies the correction |
+
+The outcome goes to `reviews.research`. A failed copy is tried again after 30 s and 60 s, then recorded as `failed: ...`. The UIDs are keyed hashes, so a copy made twice is the same copy. The research Orthanc must declare `Decision` and `Reason` in `UserMetadata`.
 
 ### Settings
 
@@ -92,7 +106,7 @@ ai_worker/
   schema.sql    database ai: jobs, reviews, worker_status, intake_cursor
   jobs.py       job table: register, ready, claim with lease, finish, notify
   intake.py     Orthanc change log and sweep
-  worker.py     AI and FIX jobs, research copy, threads
+  worker.py     AI and FIX jobs, research copy, reviews to research, threads
   timings.py    A9 report
 ```
 

@@ -1,12 +1,19 @@
 """In-memory stand-ins for the gateway Orthanc, the research Orthanc and the inference server."""
 import io
+import json
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pydicom
 import requests
 
 from ai_worker.clients import to_bytes
 from conftest import mask_on_grid
+
+# The research Orthanc refuses user metadata it does not declare, so the fake reads the same declaration.
+RESEARCH_COMPOSE = Path(__file__).resolve().parents[3] / "deploy" / "staging" / "research" / "docker-compose.yml"
+DECLARED_METADATA = set(json.loads(re.search(r"ORTHANC__USER_METADATA: '(.+)'", RESEARCH_COMPOSE.read_text()).group(1)))
 
 
 class FakeOrthanc:
@@ -83,6 +90,8 @@ class FakeOrthanc:
         self.labels.setdefault(sid, set()).add(label)
 
     def metadata(self, sid, name, value):
+        if name not in DECLARED_METADATA:
+            raise requests.HTTPError(f"404 Client Error: metadata {name} is not declared in UserMetadata")
         self.meta.setdefault(sid, {})[name] = value
 
 

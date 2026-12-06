@@ -17,7 +17,9 @@ def main():
         logging.critical("refusing to start: DATABASE_URL is not set")
         sys.exit(2)
     app = create_app(url, float(os.environ.get("HEARTBEAT_SECONDS", 15)),
-                     float(os.environ.get("WORKER_STALE_SECONDS", 30)))
+                     float(os.environ.get("WORKER_STALE_SECONDS", 30)),
+                     float(os.environ.get("CRITICAL_MIN_ML", 30)),
+                     tuple((os.environ.get("CRITICAL_SUBTYPES") or "EDH").replace(",", " ").split()))
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8090)), log_level="info")
 
 

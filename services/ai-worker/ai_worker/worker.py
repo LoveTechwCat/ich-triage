@@ -5,6 +5,8 @@ server for a mask, send the AI SEG (only when the mask is not empty) then the AI
 the research Orthanc when RESEARCH_SELECT selects it.
 FIX job (step 5): a radiologist's corrected SEG sent on by the PACS is never inferred; it is rebuilt on the
 de-identified CT and stored on the research Orthanc as "unreviewed", author role "radiologist".
+Reviews: a Confirm files the AI mask as a radiologist's label, a Reject files the CT as a case without hemorrhage
+or queues it for annotation when the AI missed one (table reviews, column research).
 """
 import io
 import logging
@@ -21,7 +23,7 @@ import requests
 
 from . import jobs as jobstore
 from .clients import Inference, Orthanc, to_bytes
-from .contract import FIX_MANUFACTURER
+from .contract import FIX_MANUFACTURER, MANUFACTURER
 from .deid import anonymize_request, pseudonym, pseudonym_uid
 from .ian import IanListener
 from .intake import Intake
@@ -34,6 +36,7 @@ DELIVERY_RETRIES = 3
 RETRY_BASE_SECONDS = 30
 HEARTBEAT_SECONDS = 10
 SWEEP_SECONDS = 30
+UNREVIEWED, NO_HEMORRHAGE, NEEDS_ANNOTATION = "unreviewed", "no-hemorrhage", "needs-annotation"
 
 
 def short(error):
@@ -140,6 +143,16 @@ class Worker:
         for name, value in metadata.items():
             self.research.metadata(series, name, value)
 
+    def upload_ct(self, copies, labels, **metadata):
+        """The de-identified CT alone, labelled on its series: a case without a mask to train on or to annotate."""
+        series = None
+        for copy in copies:
+            series = self.research.store(copy)["ParentSeries"]
+        for label in labels:
+            self.research.label(series, label)
+        for name, value in metadata.items():
+            self.research.metadata(series, name, value)
+
     # --- FIX job ----------------------------------------------------------------------------------------------
 
     def run_fix(self, store, job):
@@ -156,33 +169,92 @@ class Worker:
         if burned_in(datasets):
             raise SeriesSkipped("burned-in annotation on the CT, no research copy")
         ordered, _, _ = sort_slices(datasets)
-        frames, segments = fix_frames(fix, ordered)
         copies, ordered_copies = self.deidentified_ct(instance_ids, datasets, ordered)
         key = self.config.deid_key
         reader = pseudonym("reader-", fix.get("ContentCreatorName", ""), key)
-        copy = hd.seg.Segmentation(
-            source_images=ordered_copies,
-            pixel_array=frames,
-            segmentation_type=hd.seg.SegmentationTypeValues.BINARY,
-            segment_descriptions=segments,
-            series_instance_uid=pseudonym_uid(fix.SeriesInstanceUID, key),
-            series_number=fix.get("SeriesNumber", 950),
-            sop_instance_uid=pseudonym_uid(fix.SOPInstanceUID, key),
-            instance_number=1,
-            manufacturer=FIX_MANUFACTURER,
-            manufacturer_model_name="ich-triage",
-            software_versions=str(fix.get("SoftwareVersions", "") or "unknown"),
-            device_serial_number="slicer",
-            series_description="Radiologist correction",
-            content_label="RADIOLOGIST_FIX",
-            content_description=corrected_ai_seg(fix, key),
-            content_creator_name=reader + "^",
-        )
+        copy = research_seg(fix, ordered, ordered_copies, key, manufacturer=FIX_MANUFACTURER,
+                            device_serial_number="slicer", series_description="Radiologist correction",
+                            content_label="RADIOLOGIST_FIX",
+                            content_description=corrected_ai_seg(fix, key), content_creator_name=reader + "^")
         version = store.model_version_of(ct_uid)
-        self.upload_research(copies, copy, "unreviewed", Author=reader, Role="radiologist",
+        self.upload_research(copies, copy, UNREVIEWED, Author=reader, Role="radiologist",
                              DraftModel=f"{self.config.model_name} {version}" if version else "")
         store.finish(job, "DONE", research="copied", error=None)
         log.info("job %s: radiologist fix stored on the research Orthanc", job["id"])
+
+    # --- reviews ----------------------------------------------------------------------------------------------
+
+    def reviews_once(self, store):
+        """File every pending review on the research Orthanc. Returns True when reviews were waiting."""
+        pending = store.pending_reviews()
+        for review in pending:
+            try:
+                outcome = self.file_review(store, review)
+            except psycopg.Error:
+                raise
+            except Exception as error:
+                attempts = review["research_attempts"] + 1
+                if attempts >= self.config.max_attempts:
+                    log.exception("review %s: research copy failed after %s attempts", review["id"], attempts)
+                    store.file_review(review["id"], f"failed: {short(error)}")
+                else:
+                    log.warning("review %s: research copy failed (%s), retry", review["id"], short(error))
+                    store.retry_review(review["id"], attempts, RETRY_BASE_SECONDS * 2 ** (attempts - 1))
+                continue
+            log.info("review %s: %s", review["id"], outcome)
+            store.file_review(review["id"], outcome)
+        return bool(pending)
+
+    def file_review(self, store, review):
+        decision, reason = review["decision"], review["reason"]
+        if decision == "CORRECTED":
+            return "copied by the FIX job"
+        if self.research is None:
+            return "research copy disabled"
+        if decision == "REJECTED" and not reason:
+            return "no reason given"
+        job = store.ai_job_of(review["study_instance_uid"])
+        if job is None:
+            return "no AI result"
+        instance_ids, datasets = self.series(job)
+        if burned_in(datasets):
+            return "burned-in annotation on the CT, no research copy"
+        ordered, _, _ = sort_slices(datasets)
+        copies, ordered_copies = self.deidentified_ct(instance_ids, datasets, ordered)
+        key = self.config.deid_key
+        reader = pseudonym("reader-", review["reader"], key)
+        metadata = {"Author": reader, "Role": "radiologist", "Decision": decision, "Reason": reason or "",
+                    "DraftModel": f"{self.config.model_name} {job['model_version']}"}
+        if decision == "CONFIRMED" and job["seg_series_instance_uid"]:
+            seg_id = self.orthanc.lookup_series(job["seg_series_instance_uid"])
+            if seg_id is None:
+                raise ContractError("the confirmed AI SEG is not on the gateway")
+            _, [seg, *_] = self.series({"orthanc_series_id": seg_id})
+            copy = research_seg(seg, ordered, ordered_copies, key, manufacturer=MANUFACTURER,
+                                device_serial_number="gateway", series_description="AI hemorrhage confirmed",
+                                content_label="AI_CONFIRMED",
+                                content_description="AI mask confirmed by a radiologist",
+                                content_creator_name=reader + "^")
+            self.upload_research(copies, copy, UNREVIEWED, **metadata)
+            return "copied, AI mask confirmed"
+        if reason == "MISSED_HEMORRHAGE":
+            self.upload_ct(copies, [NEEDS_ANNOTATION], **metadata)
+            return "copied, needs annotation"
+        self.upload_ct(copies, [NO_HEMORRHAGE, UNREVIEWED], **metadata)
+        return "copied, no hemorrhage"
+
+    def reviews_loop(self):
+        leader = False
+
+        def body(store):
+            nonlocal leader
+            if store is not getattr(body, "store", None):
+                body.store, leader = store, False
+            if not leader:
+                leader = store.conn.execute("SELECT pg_try_advisory_lock(%s) AS ok",
+                                            (jobstore.REVIEWS_LOCK,)).fetchone()["ok"]
+            return leader and self.reviews_once(store)
+        return body
 
     # --- loops ------------------------------------------------------------------------------------------------
 
@@ -266,7 +338,8 @@ class Worker:
             jobstore.migrate(conn)
         intake = Intake(self.config, self.orthanc, None)
         threads = [threading.Thread(target=self.forever, args=("heartbeat", self.heartbeat_loop), daemon=True),
-                   threading.Thread(target=self.forever, args=("intake", self.intake_loop(intake)), daemon=True)]
+                   threading.Thread(target=self.forever, args=("intake", self.intake_loop(intake)), daemon=True),
+                   threading.Thread(target=self.forever, args=("reviews", self.reviews_loop()), daemon=True)]
         threads += [threading.Thread(target=self.forever, args=(f"jobs-{n}", self.jobs_loop), daemon=True)
                     for n in range(self.config.workers)]
         for thread in threads:
@@ -277,6 +350,24 @@ class Worker:
                  self.config.ai_segment_url, self.config.research_url or "off")
         while not self.stop.is_set():
             self.stop.wait(1)
+
+
+def research_seg(source, ordered, ordered_copies, key, **descriptive):
+    """A SEG rebuilt on the de-identified CT, with the source SEG's segments and keyed-hash UIDs."""
+    frames, segments = fix_frames(source, ordered)
+    return hd.seg.Segmentation(
+        source_images=ordered_copies,
+        pixel_array=frames,
+        segmentation_type=hd.seg.SegmentationTypeValues.BINARY,
+        segment_descriptions=segments,
+        series_instance_uid=pseudonym_uid(source.SeriesInstanceUID, key),
+        series_number=source.get("SeriesNumber", 950),
+        sop_instance_uid=pseudonym_uid(source.SOPInstanceUID, key),
+        instance_number=1,
+        manufacturer_model_name="ich-triage",
+        software_versions=str(source.get("SoftwareVersions", "") or "unknown"),
+        **descriptive,
+    )
 
 
 def corrected_ai_seg(fix, key):

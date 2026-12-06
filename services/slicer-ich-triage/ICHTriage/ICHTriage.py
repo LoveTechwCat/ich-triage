@@ -114,7 +114,10 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.askedOwnRead = False
         self.ui.showMaskButton.connect("toggled(bool)", self.onShowMask)
         self.ui.confirmButton.connect("clicked(bool)", lambda: self.onReview("CONFIRMED"))
-        self.ui.rejectButton.connect("clicked(bool)", lambda: self.onReview("REJECTED"))
+        self.ui.rejectButton.connect("clicked(bool)", lambda: self.onReview(
+            "REJECTED", reason=triageapi.reject_reason(self.results.get(self.openStudyUid)) or ""))
+        self.alerted = set()
+        self.ui.alertLabel.hide()
         self.fix = None
         self.savedFixUid = ""
         self.correction = None
@@ -186,6 +189,8 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
                     continue
                 self.results[result.study_uid] = result
                 changed = True
+                if event == "result" and result.priority == "CRITICAL" and result.review is None:
+                    self.alertCritical(result)
                 unknownStudy = unknownStudy or result.study_uid not in {s.study_uid for s in self.studies}
                 if result.study_uid == self.openStudyUid and result.state == "DONE" and not (self.aiResult and self.aiResult.report):
                     # Late mask: the result came after the study was opened.
@@ -289,6 +294,19 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             self.triageError = str(error)
             self.results = {}
 
+    def alertCritical(self, result) -> None:
+        """Once per study: a banner above the list, a beep and a status bar message."""
+        if result.study_uid in self.alerted:
+            return
+        self.alerted.add(result.study_uid)
+        study = next((s for s in self.studies if s.study_uid == result.study_uid), None)
+        who = study.accession if study and study.accession else (result.accession or _("new study"))
+        text = _("{who}: {ai}").format(who=who, ai=triageapi.ai_text(result, False))
+        self.ui.alertLabel.text = text
+        self.ui.alertLabel.show()
+        slicer.util.showStatusMessage(text, 15000)
+        qt.QApplication.beep()
+
     def renderWorklist(self) -> None:
         selected = self.selectedStudy()
         self.rows = triageapi.build_worklist(self.studies, self.results, paused=self.aiPaused())
@@ -302,6 +320,8 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
                     font = item.font()
                     font.setBold(True)
                     item.setFont(font)
+                if row.result and row.result.priority == "CRITICAL" and row.result.review is None:
+                    item.setBackground(qt.QBrush(qt.QColor("#ffebe9")))
                 table.setItem(index, column, item)
             if selected and row.study.study_uid == selected.study_uid:
                 table.selectRow(index)
@@ -348,6 +368,8 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         else:
             self._setStudyStatus(timing.summary())
             self.openStudyUid = study.study_uid
+            if study.study_uid in self.alerted:
+                self.ui.alertLabel.hide()
             self.loadAiResult(study.study_uid)
             self.loadCorrection(study.study_uid)
             self.showReview()
@@ -412,12 +434,16 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.correction.GetDisplayNode().SetVisibility(show)
         self.ui.showFixButton.text = _("Hide saved correction") if show else _("Show saved correction")
 
+    REJECT_TEXT = {"NO_HEMORRHAGE": _("No hemorrhage"), "MISSED_HEMORRHAGE": _("Hemorrhage missed")}
+
     def showReview(self) -> None:
         """AI state of the open study from the Triage API, and the Confirm and Reject buttons."""
         result = self.results.get(self.openStudyUid) if self.openStudyUid else None
         canReview = result is not None and result.state == "DONE" and not self.triageError
+        reason = triageapi.reject_reason(result)
         self.ui.confirmButton.enabled = canReview
-        self.ui.rejectButton.enabled = canReview
+        self.ui.rejectButton.enabled = canReview and reason is not None
+        self.ui.rejectButton.text = self.REJECT_TEXT.get(reason, _("Reject"))
         if self.openStudyUid is None:
             text = ""
         elif not self.logic.triageUrl():
@@ -428,14 +454,14 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
                 text += " " + _("Reviewed by {reader}.").format(reader=result.review.reader.replace("^", " "))
         self.ui.reviewLabel.text = text
 
-    def onReview(self, decision: str, fixSeriesUid: str = "") -> bool:
+    def onReview(self, decision: str, fixSeriesUid: str = "", reason: str = "") -> bool:
         reader = self.ui.readerLineEdit.text.strip()
         if not reader:
             self.ui.reviewLabel.text = _("Type your name in Reader first.")
             return False
         self.logic.setReader(reader)
         try:
-            result = self.logic.review(self.openStudyUid, decision, fixSeriesUid)
+            result = self.logic.review(self.openStudyUid, decision, fixSeriesUid, reason)
         except (triageapi.TriageApiError, dicomweb.UrlError) as error:
             self.ui.reviewLabel.text = _("Review not saved: {error}").format(error=error)
             return False
@@ -560,10 +586,10 @@ class ICHTriageLogic(ScriptedLoadableModuleLogic):
     def triageResults(self) -> dict:
         return triageapi.list_results(self.triageUrl(), timeout=self.CONNECTION_TIMEOUT_SECONDS)
 
-    def review(self, studyUid: str, decision: str, fixSeriesUid: str = ""):
+    def review(self, studyUid: str, decision: str, fixSeriesUid: str = "", reason: str = ""):
         # The reader's name goes to the Triage API, never to the log.
         return triageapi.post_review(self.triageUrl(), studyUid, decision, self.reader(), fixSeriesUid,
-                                     timeout=self.CONNECTION_TIMEOUT_SECONDS)
+                                     timeout=self.CONNECTION_TIMEOUT_SECONDS, reason=reason)
 
     def checkConnection(self, pacsUrl: str | None = None) -> dicomweb.QidoCheckResult:
         """Run a one-study QIDO-RS search on the PACS. Raises dicomweb.DicomWebError or dicomweb.UrlError."""
@@ -881,6 +907,8 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_SavedCorrectionCanBeHidden,
             self.test_CorrectingAgainStartsFromTheSavedCorrection,
             self.test_CloseSceneResetsTheOpenStudy,
+            self.test_RejectNamesWhatTheAiGotWrong,
+            self.test_CriticalResultRaisesAnAlert,
         ):
             self.setUp()
             try:
@@ -1140,7 +1168,7 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
         widget = slicer.modules.ichtriage.widgetRepresentation().self()
         stored, reviews = [], []
 
-        def review(studyUid, decision, fixSeriesUid=""):
+        def review(studyUid, decision, fixSeriesUid="", reason=""):
             reviews.append((decision, fixSeriesUid))
             if len(reviews) == 1:
                 raise triageapi.TriageApiError("the Triage API did not answer")
@@ -1240,6 +1268,70 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
         self.assertFalse(widget.ui.showMaskButton.enabled)
         self.assertFalse(widget.ui.correctMaskButton.enabled)
         widget.onShowMask(True)
+
+    def test_RejectNamesWhatTheAiGotWrong(self):
+        self.delayDisplay("Reject reads No hemorrhage on a positive and Hemorrhage missed on a negative")
+        triage, root = self._startFakeTriageApi()
+        if triage is None:
+            self.delayDisplay("tools/fake_triage_api.py not found, skipped")
+            return
+        pacs, url = self._startFakePacs(hasStudies=True)
+        uid = _SAMPLE_STUDY["0020000D"]["Value"][0]
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        try:
+            widget.ui.pacsUrlLineEdit.text = url
+            widget.ui.triageUrlLineEdit.text = root + "/api/v1"
+            widget.ui.readerLineEdit.text = "Test^Reader"
+            for finding, label, reason in (("POSITIVE", "No hemorrhage", "NO_HEMORRHAGE"),
+                                           ("NEGATIVE", "Hemorrhage missed", "MISSED_HEMORRHAGE")):
+                self._post(root + "/fake/studies", {"studyInstanceUid": uid, "state": "DONE", "finding": finding,
+                                                    "review": None})
+                widget.ui.refreshStudiesButton.click()
+                widget.openStudyUid = uid
+                widget.showReview()
+                self.assertEqual(widget.ui.rejectButton.text, label)
+                widget.ui.rejectButton.click()
+                self.assertEqual(widget.results[uid].review.reason, reason)
+        finally:
+            widget.openStudyUid = None
+            widget.ui.triageUrlLineEdit.text = ""
+            widget.onTriageUrlEdited()
+            for server in (pacs, triage):
+                server.shutdown()
+                server.server_close()
+
+    def test_CriticalResultRaisesAnAlert(self):
+        self.delayDisplay("A critical result goes to the top of the list and raises an alert once")
+        triage, root = self._startFakeTriageApi()
+        if triage is None:
+            self.delayDisplay("tools/fake_triage_api.py not found, skipped")
+            return
+        pacs, url = self._startFakePacs(hasStudies=True)
+        uid = _SAMPLE_STUDY["0020000D"]["Value"][0]
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        try:
+            widget.ui.pacsUrlLineEdit.text = url
+            widget.ui.triageUrlLineEdit.text = root + "/api/v1"
+            widget.ui.refreshStudiesButton.click()
+            widget.timer.stop()  # the test drives onTick itself
+            self.assertTrue(widget.ui.alertLabel.isHidden())
+            self._post(root + "/fake/studies", {"studyInstanceUid": uid, "state": "DONE", "finding": "POSITIVE",
+                                                "priority": "CRITICAL", "totalVolumeMl": 45.0,
+                                                "volumesMl": {"IPH": 43.0, "EDH": 2.0}})
+            self.assertTrue(self._tickUntil(widget, lambda: not widget.ui.alertLabel.isHidden()))
+            self.assertIn("Critical", widget.ui.alertLabel.text)
+            self.assertIn("45.0 mL", widget.ui.alertLabel.text)
+            self.assertTrue(widget.ui.studiesTable.item(0, 0).text().startswith("Critical"))
+            widget.ui.alertLabel.hide()
+            widget.onTick()
+            self.assertTrue(widget.ui.alertLabel.isHidden())
+        finally:
+            widget.ui.alertLabel.hide()
+            widget.ui.triageUrlLineEdit.text = ""
+            widget.onTriageUrlEdited()
+            for server in (pacs, triage):
+                server.shutdown()
+                server.server_close()
 
     def test_WorklistWithTriageApi(self):
         self.delayDisplay("Worklist with the AI state, AI paused, and Confirm")

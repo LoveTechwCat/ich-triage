@@ -53,7 +53,7 @@ Standard library only. It checks the shape of what it is given (states, findings
 
 - CT-ICH preparation: `ctich_prepare.py` and `ctich_split.csv` here.
 - NIfTI loader: [`deploy/staging/tools/load_nifti.py`](../deploy/staging/tools/load_nifti.py).
-- Mock AI: [`mock_ai.py`](mock_ai.py), image [`Dockerfile.mock-ai`](Dockerfile.mock-ai), started by the staging gateway project with `AI_PROFILE=mock`. It answers the MONAI Label calls the AI worker makes (`POST /infer/hemorrhage_approved`, `GET /info/`, version `mock-ground-truth`), so `AI_SEGMENT_URL` alone switches between it and MONAI. Its test runs with the AI worker's suite.
+- Mock AI: [`mock_ai.py`](mock_ai.py), image [`Dockerfile.mock-ai`](Dockerfile.mock-ai), started by the staging gateway project with `AI_PROFILE=mock`. It answers the MONAI Label calls the AI worker makes (`POST /infer/hemorrhage_approved`, `GET /info/`, version `mock-ground-truth`), so `AI_SEGMENT_URL` alone switches between it and MONAI. With `--labels subtypes` (the compose file passes `AI_LABEL_TABLE`) each slice of the binary CT-ICH mask takes the subtype the radiologists recorded for it in `hemorrhage_diagnosis_raw_ct.csv` (most urgent first when a slice has several: EDH, SDH, SAH, IPH, IVH), which exercises subtypes and critical studies end to end; this is an approximation, not a subtype ground truth. Its tests run with the AI worker's suite.
 - Fake Triage API: `fake_triage_api.py` here. The real service is [`services/triage-api`](../services/triage-api); the fake stays for the Slicer module's tests and for demos without the job database.
 - HIS simulator, synthetic CT: not started.
 

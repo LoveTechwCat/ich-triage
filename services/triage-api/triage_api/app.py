@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from .models import Health, ReviewRequest, State, StudyResult
+from .models import Finding, Health, Metrics, Reason, ReviewRequest, State, StudyResult
 from .store import CHANNEL, Store
 
 log = logging.getLogger(__name__)
@@ -66,10 +66,11 @@ def sse(event, data):
     return f"event: {event}\ndata: {data}\n\n"
 
 
-def create_app(database_url, heartbeat_seconds=15.0, worker_stale_seconds=30.0):
+def create_app(database_url, heartbeat_seconds=15.0, worker_stale_seconds=30.0, critical_min_ml=30.0,
+               critical_subtypes=("EDH",)):
     pool = AsyncConnectionPool(database_url, open=False, min_size=1, max_size=10,
                                kwargs={"autocommit": True, "row_factory": dict_row})
-    store = Store(pool, worker_stale_seconds)
+    store = Store(pool, worker_stale_seconds, critical_min_ml, critical_subtypes)
     broadcaster = Broadcaster(database_url, store)
 
     @contextlib.asynccontextmanager
@@ -116,7 +117,16 @@ def create_app(database_url, heartbeat_seconds=15.0, worker_stale_seconds=30.0):
             raise HTTPException(404, "the AI never received this study")
         if result.state != State.DONE:
             raise HTTPException(409, f"the AI result is {result.state.value}, not DONE")
+        expected = {Finding.POSITIVE: Reason.NO_HEMORRHAGE, Finding.NEGATIVE: Reason.MISSED_HEMORRHAGE}.get(result.finding)
+        if body.reason is not None and body.reason != expected:
+            raise HTTPException(409, f"{body.reason.value} does not apply to a {result.finding.value} result")
         return await store.review(studyUid, body)
+
+    @app.get("/api/v1/metrics", response_model=Metrics)
+    async def metrics(since: datetime | None = Query(None, description="Only studies the AI received at or after "
+                                                                       "this time")):
+        """How the system performs in practice: findings, review decisions and their rates, subtypes, latency."""
+        return await store.metrics(since)
 
     @app.get("/api/v1/events", response_class=StreamingResponse, responses={200: {
         "content": {"text/event-stream": {"schema": {"type": "string"}}},
