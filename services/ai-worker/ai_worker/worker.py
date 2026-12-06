@@ -5,8 +5,9 @@ server for a mask, send the AI SEG (only when the mask is not empty) then the AI
 the research Orthanc when RESEARCH_SELECT selects it.
 FIX job (step 5): a radiologist's corrected SEG sent on by the PACS is never inferred; it is rebuilt on the
 de-identified CT and stored on the research Orthanc as "unreviewed", author role "radiologist".
-Reviews: a Confirm files the AI mask as a radiologist's label, a Reject files the CT as a case without hemorrhage
-or queues it for annotation when the AI missed one (table reviews, column research).
+Reviews: a Confirm marks the AI result as a confirmed draft (training labels never come from AI results a radiologist
+accepted), a Reject files the CT as a case without hemorrhage to review, or queues it for annotation when the AI missed
+one (table reviews, column research).
 """
 import io
 import logging
@@ -36,7 +37,7 @@ DELIVERY_RETRIES = 3
 RETRY_BASE_SECONDS = 30
 HEARTBEAT_SECONDS = 10
 SWEEP_SECONDS = 30
-UNREVIEWED, NO_HEMORRHAGE, NEEDS_ANNOTATION = "unreviewed", "no-hemorrhage", "needs-annotation"
+DRAFT, UNREVIEWED, NO_HEMORRHAGE, NEEDS_ANNOTATION = "draft", "unreviewed", "no-hemorrhage", "needs-annotation"
 
 
 def short(error):
@@ -235,13 +236,14 @@ class Worker:
                                 content_label="AI_CONFIRMED",
                                 content_description="AI mask confirmed by a radiologist",
                                 content_creator_name=reader + "^")
-            self.upload_research(copies, copy, UNREVIEWED, **metadata)
-            return "copied, AI mask confirmed"
+            self.upload_research(copies, copy, DRAFT, **metadata)
+            return "copied, AI mask confirmed as a draft"
         if reason == "MISSED_HEMORRHAGE":
             self.upload_ct(copies, [NEEDS_ANNOTATION], **metadata)
             return "copied, needs annotation"
-        self.upload_ct(copies, [NO_HEMORRHAGE, UNREVIEWED], **metadata)
-        return "copied, no hemorrhage"
+        status = DRAFT if decision == "CONFIRMED" else UNREVIEWED
+        self.upload_ct(copies, [NO_HEMORRHAGE, status], **metadata)
+        return f"copied, no hemorrhage ({status})"
 
     def reviews_loop(self):
         leader = False

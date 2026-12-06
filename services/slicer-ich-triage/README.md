@@ -60,7 +60,7 @@ The SR is read with pydicom, not loaded into the scene. The SEG is loaded hidden
 
 The event stream keeps it current: a new result updates its row, a study the list does not know yet triggers a new PACS search, and a result for the open study that had none loads its SR and SEG without reopening (late mask). With no heartbeat for 45 s, or a heartbeat that says the worker is down, the line above the list says "AI paused: studies are read in normal order" and studies without a result show "AI paused". Without a Triage API set, the AI column stays empty.
 
-Confirm and Reject post the review with the name in Reader. Reject names what the AI got wrong: on a positive study the button reads "No hemorrhage" (reason `NO_HEMORRHAGE`), on a negative one "Hemorrhage missed" (`MISSED_HEMORRHAGE`). The AI worker files both decisions on the research Orthanc: a confirmed mask as a radiologist's label, a study without hemorrhage as a negative case, a missed hemorrhage first in the annotation queue.
+Confirm and Reject post the review with the name in Reader. Reject names what the AI got wrong: on a positive study the button reads "No hemorrhage" (reason `NO_HEMORRHAGE`), on a negative one "Hemorrhage missed" (`MISSED_HEMORRHAGE`). The AI worker files these decisions on the research Orthanc: a confirmed AI result as a confirmed draft (never a training label by itself), a study without hemorrhage as a negative case to review, a missed hemorrhage first in the annotation queue.
 
 A `result` event with priority CRITICAL raises an alert once per study: a red banner above the list, a status bar message and a beep. Opening that study clears the banner.
 

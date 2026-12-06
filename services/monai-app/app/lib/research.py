@@ -1,9 +1,10 @@
 """MONAI Label datastore on the research Orthanc, which holds only de-identified CT series and every SEG label version.
 
-Each SEG series carries one Orthanc label with its status: draft (an AI result), unreviewed (a person's save, or an
-AI mask a radiologist confirmed) or reviewed (picked by a reviewer for training). Author, role, drafting model and
+Each SEG series carries one Orthanc label with its status: draft (an AI result, confirmed by a radiologist or not),
+unreviewed (a person's save) or reviewed (picked by a reviewer for training). Author, role, drafting model and
 the radiologist's decision are Orthanc user metadata. A CT series without a mask carries no-hemorrhage (a negative
 case, with a status like a SEG) or needs-annotation (a hemorrhage the AI missed, first in the annotation queue).
+An AI result a radiologist confirmed stays a draft, so training labels never come from accepted AI output.
 
 Usage (inside the research MONAI Label container): python research.py list | review <SEG SeriesInstanceUID>
 """
@@ -87,8 +88,7 @@ class ResearchDatastore(DICOMWebDatastore):
         """A CT counts as labeled once a person has saved a label for it, or a radiologist found no hemorrhage;
         a draft alone does not."""
         people = {v["image"] for v in self.orthanc.label_versions() if v["status"] != DRAFT}
-        negatives = {uid for uid, found in self.orthanc.ct_labels().items() if NO_HEMORRHAGE in found}
-        return sorted(people | negatives)
+        return sorted(people | negative_cases(self.orthanc.ct_labels()))
 
     def get_image_uri(self, image_id):
         if image_id not in self.list_images():
@@ -164,6 +164,11 @@ class ResearchDatastore(DICOMWebDatastore):
         output = tempfile.NamedTemporaryFile(suffix=".nii.gz", delete=False).name
         sitk.WriteImage(label, output)
         return output
+
+
+def negative_cases(ct_labels):
+    """CT series a radiologist found without hemorrhage against the AI; a confirmed AI negative stays a draft."""
+    return {uid for uid, found in ct_labels.items() if NO_HEMORRHAGE in found and DRAFT not in found}
 
 
 class Priority(Strategy):

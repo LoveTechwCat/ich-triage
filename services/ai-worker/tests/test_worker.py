@@ -246,15 +246,16 @@ def assert_no_patient_data(research):
         assert b"TEST-001" not in data and b"TEST001" not in data and b"Doe" not in data
 
 
-def test_a_confirmed_ai_mask_reaches_research_as_a_radiologist_label(store, source):
+def test_a_confirmed_ai_mask_reaches_research_as_a_confirmed_draft_not_a_label(store, source):
+    """A confirmed AI result stays a draft: training labels never come from AI results a radiologist accepted."""
     worker, _ = setup(store, source, research_select="none")
     job = run(worker, store)
     review(store, "CONFIRMED")
     filed = file_reviews(worker, store)
-    assert filed["research"] == "copied, AI mask confirmed"
+    assert filed["research"] == "copied, AI mask confirmed as a draft"
     research = worker.research
     [ct_id], [seg_id] = research_series(research, "CT"), research_series(research, "SEG")
-    assert research.labels[seg_id] == {"unreviewed"}
+    assert research.labels[seg_id] == {"draft"}
     meta = research.meta[seg_id]
     assert (meta["Role"], meta["Decision"], meta["DraftModel"]) == ("radiologist", "CONFIRMED", "hemorrhage_approved v1")
     assert meta["Author"].startswith("reader-")
@@ -268,19 +269,20 @@ def test_a_confirmed_ai_mask_reaches_research_as_a_radiologist_label(store, sour
     assert_no_patient_data(research)
 
 
-@pytest.mark.parametrize("decision, reason, mask", [
-    ("REJECTED", "NO_HEMORRHAGE", None),
-    ("CONFIRMED", None, np.zeros(SHAPE, np.uint8)),
+@pytest.mark.parametrize("decision, reason, mask, status", [
+    ("REJECTED", "NO_HEMORRHAGE", None, "unreviewed"),
+    ("CONFIRMED", None, np.zeros(SHAPE, np.uint8), "draft"),
 ], ids=["false-positive", "confirmed-negative"])
-def test_a_study_without_hemorrhage_is_filed_as_a_negative_case(store, source, decision, reason, mask):
+def test_a_study_without_hemorrhage_is_filed_as_a_negative_case(store, source, decision, reason, mask, status):
+    """A radiologist overruling the AI gives a label to review; agreeing with a negative AI result stays a draft."""
     worker, _ = setup(store, source, mask=mask, research_select="none")
     run(worker, store)
     review(store, decision, reason)
-    assert file_reviews(worker, store)["research"] == "copied, no hemorrhage"
+    assert file_reviews(worker, store)["research"] == f"copied, no hemorrhage ({status})"
     research = worker.research
     [ct_id] = research_series(research, "CT")
     assert research_series(research, "SEG") == []
-    assert research.labels[ct_id] == {"no-hemorrhage", "unreviewed"}
+    assert research.labels[ct_id] == {"no-hemorrhage", status}
     assert research.meta[ct_id]["Decision"] == decision and research.meta[ct_id]["Role"] == "radiologist"
     assert_no_patient_data(research)
 
@@ -319,7 +321,7 @@ def test_a_failed_review_copy_is_tried_again_and_filed_once(store, source):
     assert pending["research_retry_at"] is not None
     worker.research.store = store_copy
     store.conn.execute("UPDATE reviews SET research_retry_at = now()")
-    assert file_reviews(worker, store)["research"] == "copied, AI mask confirmed"
+    assert file_reviews(worker, store)["research"] == "copied, AI mask confirmed as a draft"
     stored = len(worker.research.instances)
     file_reviews(worker, store)
     assert len(worker.research.instances) == stored

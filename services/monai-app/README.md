@@ -21,7 +21,7 @@ AI inference (VLAN 30) and AI research (VLAN 40, the research server in the hosp
 - `POST /infer/hemorrhage_approved?output=image`, multipart field `file` (the AI worker's NIfTI volume). Returns a mask on the same grid, with the model version in its NIfTI header (`descrip` "hemorrhage <version>").
 - `GET /info/`: lists `hemorrhage_approved` with its `version` only while an approved model exists; the AI worker reports the inference server as down otherwise.
 - `POST /infer/hemorrhage_dev`, `POST /activelearning/{strategy}`, `PUT /datastore/label`, `POST /train/hemorrhage_dev` (research server only).
-- Annotation queue: strategy `priority` (listed first) gives the next CT without a label, a CT with Orthanc label `needs-annotation` first (a hemorrhage a radiologist found the AI missed); `first` and `random` remain. A CT labelled `no-hemorrhage` (a radiologist found none) counts as labelled, and once a reviewer marks it `reviewed` (`python research.py review <CT SeriesInstanceUID>`) it enters the training set with an empty label.
+- Annotation queue: strategy `priority` (listed first) gives the next CT without a label, a CT with Orthanc label `needs-annotation` first (a hemorrhage a radiologist found the AI missed); `first` and `random` remain. A CT labelled `no-hemorrhage` by a radiologist who overruled the AI counts as labelled (a confirmed AI negative stays a draft), and once a reviewer marks it `reviewed` (`python research.py review <CT SeriesInstanceUID>`) it enters the training set with an empty label.
 - Model handoff: versioned bundles in the registry, with metrics, dataset version and approval status. Only an approved bundle becomes `hemorrhage_approved`.
 
 ## Device

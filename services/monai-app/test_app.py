@@ -87,6 +87,9 @@ def test_the_annotation_queue_puts_missed_hemorrhages_first():
             return ["1.4", "1.1", "1.2"]
 
     assert orthanc.ct_labels()["1.3"] == {"no-hemorrhage", "unreviewed"}
+    from lib.research import negative_cases
+    assert negative_cases({"1.3": {"no-hemorrhage", "unreviewed"}, "1.5": {"no-hemorrhage", "draft"},
+                           "1.2": {"needs-annotation"}}) == {"1.3"}, "a confirmed negative stays a draft to label"
     assert Priority()({}, Datastore()) == {"id": "1.2"}
     Datastore.get_unlabeled_images = lambda self, label_tag=None, labels=None: ["1.4", "1.1"]
     assert Priority()({}, Datastore()) == {"id": "1.1"}
