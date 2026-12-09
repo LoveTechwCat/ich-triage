@@ -102,6 +102,9 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.openStudyUid = None
         self.stream = None
         self.wasPaused = None
+        self.synced = False
+        self.streamUp = False
+        self.nextResync = 0.0
         # The event stream fills a queue in its own thread; this timer reads it on the main thread.
         self.timer = qt.QTimer()
         self.timer.setInterval(1000)
@@ -158,6 +161,7 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
 
     def startEvents(self) -> None:
         self.stopEvents()
+        self.streamUp = False
         if self.logic.triageUrl():
             self.stream = triageapi.EventStream(self.logic.triageUrl()).start()
             self.timer.start()
@@ -169,8 +173,8 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             self.stream = None
 
     def onTick(self) -> None:
-        """Apply what the event stream brought: heartbeats, new results (late mask), a drop."""
-        changed, unknownStudy = False, False
+        """Apply what the event stream brought (heartbeats, new results, late mask) and what a resync found."""
+        updates, resync = [], False
         for _ in range(100):
             try:
                 event, data = self.stream.events.get_nowait() if self.stream else (None, None)
@@ -178,7 +182,11 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
                 break
             if event is None:
                 break
-            if event == "heartbeat":
+            if event == "connected":
+                resync = self.streamUp = True
+            elif event == "disconnected":
+                self.streamUp = False
+            elif event == "heartbeat":
                 self.heartbeat.beat(data)
                 self.triageError = ""
             elif event in ("result", "state"):
@@ -187,14 +195,19 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
                 except triageapi.TriageApiError as error:
                     logging.warning("ICH Triage: %s", error)
                     continue
-                self.results[result.study_uid] = result
-                changed = True
-                if event == "result" and result.priority == "CRITICAL" and result.review is None:
-                    self.alertCritical(result)
-                unknownStudy = unknownStudy or result.study_uid not in {s.study_uid for s in self.studies}
-                if result.study_uid == self.openStudyUid and result.state == "DONE" and not (self.aiResult and self.aiResult.report):
-                    # Late mask: the result came after the study was opened.
-                    self.loadAiResult(self.openStudyUid)
+                updates.append((event == "result", result))
+        # No periodic resync while the stream is down: the Triage API is then unreachable and each call would block the panel.
+        if resync or (self.streamUp and time.monotonic() >= self.nextResync):
+            updates += self.resync()
+        changed, unknownStudy = bool(updates), False
+        for finished, result in updates:
+            self.results[result.study_uid] = result
+            if finished and result.priority == "CRITICAL" and result.review is None:
+                self.alertCritical(result)
+            unknownStudy = unknownStudy or result.study_uid not in {s.study_uid for s in self.studies}
+            if result.study_uid == self.openStudyUid and result.state == "DONE" and not (self.aiResult and self.aiResult.report):
+                # Late mask: the result came after the study was opened.
+                self.loadAiResult(self.openStudyUid)
         paused = self.aiPaused()
         if unknownStudy and self.logic.pacsUrl():
             try:
@@ -290,9 +303,25 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         try:
             self.heartbeat.beat(self.logic.triageHealth())
             self.results = self.logic.triageResults()
+            self.synced = True
         except (triageapi.TriageApiError, dicomweb.UrlError) as error:
             self.triageError = str(error)
             self.results = {}
+
+    RESYNC_SECONDS = 60.0
+
+    def resync(self) -> list:
+        """(finished, result) for every result that changed since the last sync.
+
+        The event stream misses what happens while it reconnects, and the Triage API can miss a database notice,
+        so the module also reads the full list after each connection and every RESYNC_SECONDS. Only a result that
+        finishes after an earlier sync raises the critical alert, as it would have over the stream.
+        """
+        self.nextResync = time.monotonic() + self.RESYNC_SECONDS
+        before, alertable = self.results, self.synced
+        self.refreshResults()
+        return [(alertable and result.state == "DONE" and getattr(before.get(uid), "state", None) != "DONE", result)
+                for uid, result in self.results.items() if before.get(uid) != result]
 
     def alertCritical(self, result) -> None:
         """Once per study: a banner above the list, a beep and a status bar message."""
@@ -909,6 +938,7 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_CloseSceneResetsTheOpenStudy,
             self.test_RejectNamesWhatTheAiGotWrong,
             self.test_CriticalResultRaisesAnAlert,
+            self.test_ResultsMissedByTheStreamComeBack,
         ):
             self.setUp()
             try:
@@ -1378,6 +1408,40 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
                 return True
             time.sleep(0.1)
         return False
+
+    def test_ResultsMissedByTheStreamComeBack(self):
+        self.delayDisplay("A result sent while the event stream was down, or never announced, still reaches the list")
+        triage, root = self._startFakeTriageApi()
+        if triage is None:
+            self.delayDisplay("tools/fake_triage_api.py not found, skipped")
+            return
+        pacs, url = self._startFakePacs(hasStudies=True)
+        uid = _SAMPLE_STUDY["0020000D"]["Value"][0]
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        try:
+            widget.ui.pacsUrlLineEdit.text = url
+            widget.ui.triageUrlLineEdit.text = root + "/api/v1"
+            widget.ui.refreshStudiesButton.click()
+            widget.timer.stop()  # the test drives onTick itself
+            widget.alerted.clear()  # the critical alert test raised it for the same study
+            widget.stream.stop()
+            self._post(root + "/fake/studies", {"studyInstanceUid": uid, "state": "DONE", "finding": "POSITIVE",
+                                                "priority": "CRITICAL", "totalVolumeMl": 45.0})
+            widget.startEvents()
+            widget.timer.stop()
+            self.assertTrue(self._tickUntil(widget, lambda: not widget.ui.alertLabel.isHidden()))
+            self.assertTrue(widget.ui.studiesTable.item(0, 0).text().startswith("Critical"))
+
+            triage.store.results[uid] = {**triage.store.results[uid], "totalVolumeMl": 50.0}
+            widget.nextResync = 0.0
+            self.assertTrue(self._tickUntil(widget, lambda: "50.0 mL" in widget.ui.studiesTable.item(0, 0).text()))
+        finally:
+            widget.ui.alertLabel.hide()
+            widget.ui.triageUrlLineEdit.text = ""
+            widget.onTriageUrlEdited()
+            for server in (pacs, triage):
+                server.shutdown()
+                server.server_close()
 
     def test_EventsUpdateTheWorklist(self):
         self.delayDisplay("A result arriving later updates the list; no heartbeat means AI paused")
