@@ -168,10 +168,17 @@ def radiologist_fix(ct, mask_slices, slicer_export=False):
     return seg, ordered
 
 
+def researched_study(store, source, **overrides):
+    """A study selected for research and analysed, with its AI copy cleared so a test sees only the later writes."""
+    worker, intake = setup(store, source, research_select="all", **overrides)
+    job = run(worker, store)
+    worker.research = FakeOrthanc()
+    return worker, intake, job
+
+
 @pytest.mark.parametrize("slicer_export", [False, True], ids=["highdicom", "slicer-dcmqi"])
 def test_a_radiologist_fix_reaches_research_unreviewed_and_lined_up_with_its_ct(store, source, slicer_export):
-    worker, intake = setup(store, source, research_select="none")
-    assert run(worker, store)["research"] == "not selected"
+    worker, intake, _ = researched_study(store, source)
     fix, ordered = radiologist_fix(source[1], mask_slices=(3, 7), slicer_export=slicer_export)
     worker.orthanc.add(fix)
     worker.orthanc.change("StableSeries", "s" + fix.SeriesInstanceUID)
@@ -212,6 +219,18 @@ def test_a_fix_is_skipped_when_research_is_off(store, source):
     assert (job["state"], job["error"]) == ("SKIPPED", "research copy disabled (RESEARCH_URL is empty)")
 
 
+def test_a_fix_of_a_study_not_selected_for_research_stays_off_research(store, source):
+    worker, intake = setup(store, source, research_select="none")
+    run(worker, store)
+    fix, _ = radiologist_fix(source[1], mask_slices=(2,))
+    worker.orthanc.add(fix)
+    worker.orthanc.change("StableSeries", "s" + fix.SeriesInstanceUID)
+    intake.poll()
+    job = run(worker, store)
+    assert (job["state"], job["error"]) == ("SKIPPED", "not selected for research")
+    assert worker.research.instances == {}
+
+
 def test_intake_takes_its_lock_again_after_a_reconnect(store, source, database_url):
     from ai_worker import jobs
 
@@ -248,8 +267,7 @@ def assert_no_patient_data(research):
 
 def test_a_confirmed_ai_mask_reaches_research_as_a_confirmed_draft_not_a_label(store, source):
     """A confirmed AI result stays a draft: training labels never come from AI results a radiologist accepted."""
-    worker, _ = setup(store, source, research_select="none")
-    job = run(worker, store)
+    worker, _, job = researched_study(store, source)
     review(store, "CONFIRMED")
     filed = file_reviews(worker, store)
     assert filed["research"] == "copied, AI mask confirmed as a draft"
@@ -275,8 +293,7 @@ def test_a_confirmed_ai_mask_reaches_research_as_a_confirmed_draft_not_a_label(s
 ], ids=["false-positive", "confirmed-negative"])
 def test_a_study_without_hemorrhage_is_filed_as_a_negative_case(store, source, decision, reason, mask, status):
     """A radiologist overruling the AI gives a label to review; agreeing with a negative AI result stays a draft."""
-    worker, _ = setup(store, source, mask=mask, research_select="none")
-    run(worker, store)
+    worker, _, _ = researched_study(store, source, mask=mask)
     review(store, decision, reason)
     assert file_reviews(worker, store)["research"] == f"copied, no hemorrhage ({status})"
     research = worker.research
@@ -288,8 +305,7 @@ def test_a_study_without_hemorrhage_is_filed_as_a_negative_case(store, source, d
 
 
 def test_a_missed_hemorrhage_is_queued_for_annotation(store, source):
-    worker, _ = setup(store, source, mask=np.zeros(SHAPE, np.uint8), research_select="none")
-    run(worker, store)
+    worker, _, _ = researched_study(store, source, mask=np.zeros(SHAPE, np.uint8))
     review(store, "REJECTED", "MISSED_HEMORRHAGE")
     assert file_reviews(worker, store)["research"] == "copied, needs annotation"
     [ct_id] = research_series(worker.research, "CT")
@@ -301,6 +317,8 @@ def test_a_missed_hemorrhage_is_queued_for_annotation(store, source):
     ("CONFIRMED", None, False, "research copy disabled"),
     ("CORRECTED", None, True, "copied by the FIX job"),
     ("REJECTED", None, True, "no reason given"),
+    ("CONFIRMED", None, True, "not selected"),
+    ("REJECTED", "MISSED_HEMORRHAGE", True, "not selected"),
 ])
 def test_reviews_that_add_nothing_to_research_are_closed(store, source, decision, reason, research_on, outcome):
     worker, _ = setup(store, source, **({"research_select": "none"} if research_on else {}))
@@ -311,8 +329,7 @@ def test_reviews_that_add_nothing_to_research_are_closed(store, source, decision
 
 
 def test_a_failed_review_copy_is_tried_again_and_filed_once(store, source):
-    worker, _ = setup(store, source, research_select="none")
-    run(worker, store)
+    worker, _, _ = researched_study(store, source)
     review(store, "CONFIRMED")
     store_copy = worker.research.store
     worker.research.store = lambda data: (_ for _ in ()).throw(requests.ConnectionError("research down"))

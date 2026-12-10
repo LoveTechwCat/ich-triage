@@ -159,6 +159,8 @@ class Worker:
     def run_fix(self, store, job):
         if self.research is None:
             raise SeriesSkipped("research copy disabled (RESEARCH_URL is empty)")
+        if not self.config.research_selected(job["accession_number"]):
+            raise SeriesSkipped("not selected for research")
         _, [fix, *_] = self.series(job)
         if fix.get("Modality") != "SEG" or fix.get("Manufacturer") != FIX_MANUFACTURER:
             raise SeriesSkipped("not a radiologist fix")
@@ -217,6 +219,8 @@ class Worker:
         job = store.ai_job_of(review["study_instance_uid"])
         if job is None:
             return "no AI result"
+        if not self.config.research_selected(job["accession_number"]):
+            return "not selected"
         instance_ids, datasets = self.series(job)
         if burned_in(datasets):
             return "burned-in annotation on the CT, no research copy"
