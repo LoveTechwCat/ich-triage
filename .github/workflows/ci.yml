@@ -42,3 +42,17 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install "pytest>=8,<9"
       - run: python -m pytest
+
+  ohif-ich-triage:
+    name: ohif-ich-triage (node --test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/ohif-ich-triage/extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # The logic the panel and the study list column share has no dependency, so the OHIF build is not needed.
+      - run: node --test src/*.test.js

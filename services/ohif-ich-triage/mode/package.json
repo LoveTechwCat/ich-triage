@@ -1,0 +1,15 @@
+{
+  "name": "@medical-ai/ohif-mode-ich-triage",
+  "version": "0.1.0",
+  "description": "ICH Triage reading mode: the basic viewer with the ICH Triage panel",
+  "license": "MIT",
+  "private": true,
+  "main": "src/index.ts",
+  "module": "src/index.ts",
+  "peerDependencies": {
+    "@ohif/core": "workspace:*",
+    "@ohif/mode-basic": "workspace:*",
+    "@medical-ai/ohif-extension-ich-triage": "workspace:*"
+  },
+  "keywords": ["ohif-mode"]
+}

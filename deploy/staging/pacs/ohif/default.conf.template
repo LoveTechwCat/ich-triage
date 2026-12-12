@@ -1,5 +1,5 @@
-# Image default plus one proxy location: the viewer and DICOMweb share an origin, so the
-# archive needs no CORS configuration.
+# Image default plus two proxy locations: the viewer, DICOMweb and the Triage API share an origin, so neither
+# needs a CORS configuration.
 server {
   gzip_static  always;
   gzip_proxied expired no-cache no-store private auth;
@@ -16,6 +16,14 @@ server {
     proxy_pass http://arc:8080;
     proxy_set_header Host $host;
     proxy_read_timeout 120s;
+  }
+  # Triage API (plan 2.5) for the ICH Triage panel: results, reviews and the Server-Sent Events stream.
+  location /triage-api/ {
+    proxy_pass ${TRIAGE_API_UPSTREAM}/;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_read_timeout 1h;
   }
   error_page   500 502 503 504  /50x.html;
   location = /50x.html {

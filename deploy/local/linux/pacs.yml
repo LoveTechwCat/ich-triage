@@ -4,6 +4,10 @@ services:
       default: {}
       local:
         aliases: [ich-pacs]
+  ohif:
+    networks: [default, local]
+    environment:
+      TRIAGE_API_UPSTREAM: http://triage-api:8090
 networks:
   local:
     name: medical-ai-local

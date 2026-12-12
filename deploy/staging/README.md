@@ -4,7 +4,7 @@ Five servers, one Docker Compose project each. No high availability, no Keycloak
 
 | Server | Directory | Services | Published ports |
 |---|---|---|---|
-| PACS | `pacs/` | dcm4chee-arc-light 5.35.2, OpenLDAP, OHIF Viewer (nginx) | 80 (HTTP), 11112 (DICOM), 2575 (HL7), 11113 (AI results) |
+| PACS | `pacs/` | dcm4chee-arc-light 5.35.2, OpenLDAP, OHIF Viewer 3.13.13 with the ICH Triage panel ([`services/ohif-ich-triage`](../../services/ohif-ich-triage)) | 80 (HTTP), 11112 (DICOM), 2575 (HL7), 11113 (AI results) |
 | Gateway | `gateway/` | Orthanc 26.9.1 (PostgreSQL index, S3 storage, DICOMweb), AI worker, Triage API, MONAI Label inference server (`hemorrhage_approved`) or the mock AI | 4242 (DICOM), 8042 (HTTP), 8090 (Triage API), 11115 (IAN to the AI worker) |
 | Database | `database/` | PostgreSQL 17: databases `pacsdb`, `orthanc` and `ai` (AI jobs and reviews) | 5432 |
 | Storage | `storage/` | SeaweedFS 4.47: buckets `pacs`, `orthanc`, `research` | 8333 (S3) |

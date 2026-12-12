@@ -13,7 +13,7 @@ On Linux, Docker Engine cannot reach a port published on 127.0.0.1 through `host
 | What | Where |
 |---|---|
 | PACS DICOMweb (for Slicer) | `http://127.0.0.1:8080/dcm4chee-arc/aets/DCM4CHEE/rs` |
-| PACS viewer (OHIF), archive UI | `http://127.0.0.1:8080/`, `http://127.0.0.1:8080/dcm4chee-arc/ui2` |
+| Web viewer (OHIF with the ICH Triage panel), archive UI | `http://127.0.0.1:8080/`, `http://127.0.0.1:8080/dcm4chee-arc/ui2` |
 | Triage API (for Slicer) | `http://127.0.0.1:8090/api/v1` |
 | Gateway Orthanc, research Orthanc | `http://127.0.0.1:8042` (user `ai`), `http://127.0.0.1:8043` (user `gateway`); passwords in `deploy/staging/secrets.env` |
 | Research MONAI Label server (3D Slicer with the MONAILabel extension, annotation room) | `http://127.0.0.1:8000`; model `hemorrhage_click`: a click on blood the AI missed adds that blood to the draft |

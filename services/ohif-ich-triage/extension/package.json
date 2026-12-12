@@ -1,0 +1,19 @@
+{
+  "name": "@medical-ai/ohif-extension-ich-triage",
+  "version": "0.1.0",
+  "description": "ICH Triage for OHIF: AI state, mask, review and alerts from the Triage API",
+  "license": "MIT",
+  "private": true,
+  "main": "src/index.tsx",
+  "module": "src/index.tsx",
+  "type": "module",
+  "scripts": {
+    "test": "node --test src/*.test.js"
+  },
+  "peerDependencies": {
+    "@ohif/core": "workspace:*",
+    "@ohif/ui-next": "workspace:*",
+    "react": "18.3.1"
+  },
+  "keywords": ["ohif-extension"]
+}

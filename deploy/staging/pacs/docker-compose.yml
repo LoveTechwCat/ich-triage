@@ -75,18 +75,22 @@ services:
       - ${DATA_ROOT}/medical-ai-dcm4chee/storage:/storage
     logging: *logging
 
-  # OHIF viewer; its nginx also proxies /dcm4chee-arc/ (DICOMweb, REST, archive UI) to the archive.
+  # OHIF viewer with the ICH Triage panel and study list column. Its nginx also proxies /dcm4chee-arc/ (DICOMweb,
+  # REST, archive UI) to the archive and /triage-api/ to the Triage API on the gateway server.
   ohif:
-    image: ohif/app@sha256:56ac100b87b38c3ca839d214cb813e6ef8be689e853e6a939699400376b00aff
+    build: ../../../services/ohif-ich-triage
+    image: medical-ai/ohif-ich-triage:3.13.13
     restart: unless-stopped
     depends_on: [arc]
     ports:
       - "${BIND_ADDRESS:-0.0.0.0}:${HTTP_PORT:-80}:8080"
     environment:
       PORT: "8080"
-    # The image entrypoint compresses app-config.js in place, so the file is copied in rather than mounted.
-    entrypoint: ["sh", "-c", "cp /config/app-config.js /usr/share/nginx/html/app-config.js && exec /usr/src/entrypoint.sh nginx -g 'daemon off;'"]
+      TRIAGE_API_UPSTREAM: ${TRIAGE_API_UPSTREAM:-http://${GATEWAY_HOST}:${TRIAGE_API_PORT:-8090}}
+    # The image entrypoint compresses app-config.js in place, so the file is copied in rather than mounted. It fills
+    # only PORT and PUBLIC_URL into the nginx template, so the Triage API address is filled in first.
+    entrypoint: ["sh", "-c", "envsubst '$${TRIAGE_API_UPSTREAM}' < /config/default.conf.template > /usr/src/default.conf.template && cp /config/app-config.js /usr/share/nginx/html/app-config.js && exec /usr/src/entrypoint.sh nginx -g 'daemon off;'"]
     volumes:
       - ./ohif/app-config.js:/config/app-config.js:ro
-      - ./ohif/default.conf.template:/usr/src/default.conf.template:ro
+      - ./ohif/default.conf.template:/config/default.conf.template:ro
     logging: *logging

@@ -27,6 +27,7 @@ data/
 *.pt
 *.pth
 *.ts
+!services/ohif-ich-triage/**/*.ts
 *.onnx
 *.ckpt
 
