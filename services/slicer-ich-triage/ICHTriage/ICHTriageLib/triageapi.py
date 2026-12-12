@@ -185,6 +185,7 @@ def read_events(lines):
 class EventStream:
     """Reads /events in a thread and puts (event, data) on `events`; reconnects after a drop.
 
+    Each connection starts with ("connected", ""), so the module can fetch what it missed while the stream was down.
     A drop puts ("disconnected", message) so the module can say why; heartbeats are passed through as they come.
     """
 
@@ -218,6 +219,7 @@ class EventStream:
                 request = urllib.request.Request(self.url, headers={"Accept": "text/event-stream"})
                 with opener.open(request, timeout=self.read_timeout) as response:
                     self._sock = getattr(getattr(response.fp, "raw", None), "_sock", None)
+                    self.events.put(("connected", ""))
                     for event in read_events(response):
                         if self._stop.is_set():
                             return

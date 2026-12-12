@@ -74,12 +74,21 @@ def test_event_stream_gets_heartbeats_and_results(server):
     _, url = server
     stream = api.EventStream(url, retry_seconds=0.1).start()
     try:
-        assert stream.events.get(timeout=5)[0] == "heartbeat"
+        assert [stream.events.get(timeout=5)[0] for _ in range(2)] == ["connected", "heartbeat"]
         push(url, {"studyInstanceUid": UID, "state": "DONE", "finding": "NEGATIVE"})
         events = []
         while not any(event == "result" for event, _ in events):
             events.append(stream.events.get(timeout=5))
         assert api.parse_result(events[-1][1]).finding == "NEGATIVE"
+    finally:
+        stream.stop()
+
+
+def test_event_stream_says_each_time_it_connects(server):
+    _, url = server
+    stream = api.EventStream(url, retry_seconds=0.1).start()
+    try:
+        assert stream.events.get(timeout=5)[0] == "connected"
     finally:
         stream.stop()
 
@@ -153,7 +162,7 @@ def test_event_stream_stops_at_once(server):
 
     _, url = server
     stream = api.EventStream(url).start()
-    assert stream.events.get(timeout=5)[0] == "heartbeat"
+    assert [stream.events.get(timeout=5)[0] for _ in range(2)] == ["connected", "heartbeat"]
     start = time.monotonic()
     stream.stop()
     stream._thread.join(5)
