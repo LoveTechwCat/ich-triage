@@ -16,6 +16,7 @@ On Linux, Docker Engine cannot reach a port published on 127.0.0.1 through `host
 | PACS viewer (OHIF), archive UI | `http://127.0.0.1:8080/`, `http://127.0.0.1:8080/dcm4chee-arc/ui2` |
 | Triage API (for Slicer) | `http://127.0.0.1:8090/api/v1` |
 | Gateway Orthanc, research Orthanc | `http://127.0.0.1:8042` (user `ai`), `http://127.0.0.1:8043` (user `gateway`); passwords in `deploy/staging/secrets.env` |
+| Research MONAI Label server (3D Slicer with the MONAILabel extension, annotation room) | `http://127.0.0.1:8000`; model `hemorrhage_click`: a click on blood the AI missed adds that blood to the draft |
 | DICOM | PACS 11112 (loader), 11113 (AI results); gateway 4242; AI worker 11115 (IAN from the PACS) |
 
 Every port listens on 127.0.0.1 only. The AI is the mock AI, which answers with the CT-ICH ground-truth mask: say so in a demo.
@@ -66,7 +67,7 @@ The commands are those of the Windows table, written `./deploy/local/ich.sh <com
 
 Checked on 2026-12-03 on Windows 11 with Docker Desktop 29.9: `init -ImportFrom`, `start` (rebuilding the gateway from `main`), `status`, `load` and `logs`; a loaded case came back from the AI as POSITIVE in about 30 s.
 
-Checked on 2026-12-03 on Ubuntu (kernel 7.0) with Docker Engine 29.10 and Compose 5.8: `init`, `start`, `status`, `load`, `pause-ai`, `resume-ai` and `logs`. Cases 070 and 081 came back POSITIVE (30.7 and 40.9 mL) and 054 NEGATIVE, 20 to 25 s after the gateway received each series, with the SEG (series 900) and SR (series 901) in the PACS. With `RESEARCH_SELECT=all`, a case reached the research Orthanc de-identified (`ANON-` patient, `2.25.` UIDs). A study stored while the worker was stopped was analysed after `resume-ai`. With Slicer 5.12.4 for Linux, the module self-test passed (14 tests), and a scripted run of the module against this stack listed unconfirmed positive studies first, opened a study in 1.6 s with the AI mask hidden, asked once whether the study was read before showing the mask, stored a correction as series 950 (forwarded to the research Orthanc as `unreviewed`) and posted Confirm. The research MONAI Label server and the real `hemorrhage_approved` model are not part of this stack.
+Checked on 2026-12-03 on Ubuntu (kernel 7.0) with Docker Engine 29.10 and Compose 5.8: `init`, `start`, `status`, `load`, `pause-ai`, `resume-ai` and `logs`. Cases 070 and 081 came back POSITIVE (30.7 and 40.9 mL) and 054 NEGATIVE, 20 to 25 s after the gateway received each series, with the SEG (series 900) and SR (series 901) in the PACS. With `RESEARCH_SELECT=all`, a case reached the research Orthanc de-identified (`ANON-` patient, `2.25.` UIDs). A study stored while the worker was stopped was analysed after `resume-ai`. With Slicer 5.12.4 for Linux, the module self-test passed (14 tests), and a scripted run of the module against this stack listed unconfirmed positive studies first, opened a study in 1.6 s with the AI mask hidden, asked once whether the study was read before showing the mask, stored a correction as series 950 (forwarded to the research Orthanc as `unreviewed`) and posted Confirm. The real `hemorrhage_approved` model is not part of this stack, so the research server offers only `hemorrhage_click` (no `hemorrhage_dev` weights).
 
 ## Next steps
 

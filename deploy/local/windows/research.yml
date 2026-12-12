@@ -2,5 +2,15 @@ services:
   orthanc:
     volumes: !override
       - researchdb:/var/lib/orthanc/db
+  monai:
+    volumes: !override
+      - monaicache:/cache
+      - monaimodels:/models
+      - monaidatasets:/datasets
+      - monairegistry:/registry
 volumes:
   researchdb:
+  monaicache:
+  monaimodels:
+  monaidatasets:
+  monairegistry:
