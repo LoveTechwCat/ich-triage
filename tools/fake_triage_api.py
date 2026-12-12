@@ -142,8 +142,8 @@ class Handler(BaseHTTPRequestHandler):
         if match and not match.group(2):
             with store.lock:
                 result = store.results.get(match.group(1))
-            return self._json(200, result) if result else self._json(404, {"error": "the AI never received this study"})
-        self._json(404, {"error": "not found"})
+            return self._json(200, result) if result else self._json(404, {"detail": "the AI never received this study"})
+        self._json(404, {"detail": "not found"})
 
     def do_POST(self):
         store = self.store
@@ -159,10 +159,10 @@ class Handler(BaseHTTPRequestHandler):
             if match and match.group(2):
                 return self._json(200, store.review(match.group(1), self._body()))
         except BadRequest as error:
-            return self._json(400, {"error": str(error)})
+            return self._json(400, {"detail": str(error)})
         except KeyError:
-            return self._json(404, {"error": "the AI never received this study"})
-        self._json(404, {"error": "not found"})
+            return self._json(404, {"detail": "the AI never received this study"})
+        self._json(404, {"detail": "not found"})
 
     def _events(self):
         listener = queue.Queue()

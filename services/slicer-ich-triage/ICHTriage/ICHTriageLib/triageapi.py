@@ -112,9 +112,11 @@ def _call(base: str, path: str, body: dict | None = None, timeout: float = DEFAU
             return json.loads(text or b"null")
         detail = ""
         try:
-            detail = json.loads(text).get("error", "")
+            detail = json.loads(text).get("detail", "")
         except (ValueError, AttributeError):
             pass
+        if not isinstance(detail, str):
+            detail = ""
         raise TriageApiError(f"The Triage API answered HTTP {error.code}{': ' + detail if detail else ''}.") from None
     except (urllib.error.URLError, OSError) as error:
         reason = getattr(error, "reason", error)

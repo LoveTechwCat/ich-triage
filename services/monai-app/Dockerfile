@@ -16,4 +16,6 @@ RUN pip install --no-cache-dir torch==2.15.0 torchvision --index-url ${TORCH_IND
 RUN mkdir /studies
 COPY app /app
 WORKDIR /app
+# MLflow is not installed, so training must not add its tracking handler.
+ENV MONAI_LABEL_TRACKING_ENABLED=false
 ENTRYPOINT ["monailabel", "start_server", "--app", "/app"]

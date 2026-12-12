@@ -59,14 +59,19 @@ def grow(hu, point, half_box):
     lo = np.maximum(np.array(point) - half_box, 0)
     hi = np.minimum(np.array(point) + half_box + 1, hu.shape)
     box = tuple(slice(a, b) for a, b in zip(lo, hi))
-    blood = (hu[box] >= BLOOD_HU[0]) & (hu[box] <= BLOOD_HU[1])
-    seed = nearest_true(blood, tuple(np.array(point) - lo))
+    blood = in_blood_range(hu[box])
+    # Brain tissue noise reaches the blood range voxel by voxel; a median over the slice plane removes it.
+    seed = nearest_true(in_blood_range(ndimage.median_filter(hu[box], size=(3, 3, 1))), tuple(np.array(point) - lo))
     grown = np.zeros(hu.shape, dtype=bool)
     if seed is None:
         return grown
     components, _ = ndimage.label(blood)
     grown[box] = components == components[seed]
     return grown
+
+
+def in_blood_range(hu):
+    return (hu >= BLOOD_HU[0]) & (hu <= BLOOD_HU[1])
 
 
 def nearest_true(volume, point):

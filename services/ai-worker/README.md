@@ -61,7 +61,7 @@ A thread (one worker at a time, advisory lock) files each new row of table `revi
 | REJECTED `MISSED_HEMORRHAGE` | The CT, label `needs-annotation` | A hemorrhage the AI missed: first in the annotation queue of MONAI Label |
 | CORRECTED | Nothing here | The FIX job already copies the correction |
 
-A review of a case that `RESEARCH_SELECT` does not select is closed as `not selected` and copies nothing. The outcome goes to `reviews.research`. A failed copy is tried again after 30 s and 60 s, then recorded as `failed: ...`. The UIDs are keyed hashes, so a copy made twice is the same copy. The research Orthanc must declare `Decision` and `Reason` in `UserMetadata`.
+The latest decision on a case wins: its case labels replace those an earlier review left on the CT, and a confirmed AI mask or a fix clears them, since the SEG then speaks for the case. A review of a case that `RESEARCH_SELECT` does not select is closed as `not selected` and copies nothing. The outcome goes to `reviews.research`. A failed copy is tried again after 30 s and 60 s, then recorded as `failed: ...`. The UIDs are keyed hashes, so a copy made twice is the same copy. The research Orthanc must declare `Decision` and `Reason` in `UserMetadata`.
 
 ### Settings
 

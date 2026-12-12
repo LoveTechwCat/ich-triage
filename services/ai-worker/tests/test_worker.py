@@ -313,6 +313,34 @@ def test_a_missed_hemorrhage_is_queued_for_annotation(store, source):
     assert worker.research.meta[ct_id]["Reason"] == "MISSED_HEMORRHAGE"
 
 
+@pytest.mark.parametrize("mask, first, then, labels", [
+    (None, ("REJECTED", "NO_HEMORRHAGE"), ("CONFIRMED", None), set()),
+    (np.zeros(SHAPE, np.uint8), ("REJECTED", "MISSED_HEMORRHAGE"), ("CONFIRMED", None), {"no-hemorrhage", "draft"}),
+    (np.zeros(SHAPE, np.uint8), ("CONFIRMED", None), ("REJECTED", "MISSED_HEMORRHAGE"), {"needs-annotation"}),
+], ids=["rejected-then-confirmed", "missed-then-confirmed-negative", "confirmed-negative-then-missed"])
+def test_a_changed_decision_replaces_the_earlier_one_on_research(store, source, mask, first, then, labels):
+    worker, _, _ = researched_study(store, source, mask=mask)
+    review(store, *first)
+    file_reviews(worker, store)
+    review(store, *then)
+    file_reviews(worker, store)
+    [ct_id] = research_series(worker.research, "CT")
+    assert worker.research.labels.get(ct_id, set()) == labels
+
+
+def test_a_fix_after_a_rejection_takes_the_ct_out_of_the_negative_cases(store, source):
+    worker, intake, _ = researched_study(store, source)
+    review(store, "REJECTED", "NO_HEMORRHAGE")
+    file_reviews(worker, store)
+    fix, _ = radiologist_fix(source[1], mask_slices=(3,))
+    worker.orthanc.add(fix)
+    worker.orthanc.change("StableSeries", "s" + fix.SeriesInstanceUID)
+    intake.poll()
+    assert run(worker, store)["research"] == "copied"
+    [ct_id] = research_series(worker.research, "CT")
+    assert worker.research.labels.get(ct_id, set()) == set()
+
+
 @pytest.mark.parametrize("decision, reason, research_on, outcome", [
     ("CONFIRMED", None, False, "research copy disabled"),
     ("CORRECTED", None, True, "copied by the FIX job"),

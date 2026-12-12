@@ -97,6 +97,7 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         self.studies = []
         self.rows = []
         self.results = {}
+        self.lastSynced = {}
         self.heartbeat = triageapi.Heartbeat()
         self.triageError = ""
         self.openStudyUid = None
@@ -298,11 +299,11 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         """AI state of every study, from the Triage API. A failure leaves the worklist without AI state, never negative."""
         self.triageError = ""
         if not self.logic.triageUrl():
-            self.results = {}
+            self.results = self.lastSynced = {}
             return
         try:
             self.heartbeat.beat(self.logic.triageHealth())
-            self.results = self.logic.triageResults()
+            self.results = self.lastSynced = self.logic.triageResults()
             self.synced = True
         except (triageapi.TriageApiError, dicomweb.UrlError) as error:
             self.triageError = str(error)
@@ -318,7 +319,8 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
         finishes after an earlier sync raises the critical alert, as it would have over the stream.
         """
         self.nextResync = time.monotonic() + self.RESYNC_SECONDS
-        before, alertable = self.results, self.synced
+        # A failed sync empties the results, so the next one compares with the last one that worked.
+        before, alertable = self.results or self.lastSynced, self.synced
         self.refreshResults()
         return [(alertable and result.state == "DONE" and getattr(before.get(uid), "state", None) != "DONE", result)
                 for uid, result in self.results.items() if before.get(uid) != result]
@@ -950,6 +952,7 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_RejectNamesWhatTheAiGotWrong,
             self.test_CriticalResultRaisesAnAlert,
             self.test_ResultsMissedByTheStreamComeBack,
+            self.test_AnOutageDoesNotAlertOldResultsAgain,
             self.test_ShownMaskAppearsIn3D,
         ):
             self.setUp()
@@ -1440,6 +1443,25 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
                 return True
             time.sleep(0.1)
         return False
+
+    def test_AnOutageDoesNotAlertOldResultsAgain(self):
+        self.delayDisplay("After the Triage API was unreachable for a while, only new results raise the critical alert")
+        widget = slicer.modules.ichtriage.widgetRepresentation().self()
+        old = triageapi.StudyResult("2.25.77", "DONE", "POSITIVE", "CRITICAL", 45.0)
+        saved = (widget.results, widget.synced, widget.triageError)
+        widget.results, widget.synced = {old.study_uid: old}, True
+        widget.logic.triageUrl = lambda: "http://127.0.0.1:9/api/v1"
+        widget.logic.triageHealth = lambda: {"worker": "up", "inference": "up"}
+        try:
+            widget.logic.triageResults = lambda: {old.study_uid: old}
+            self.assertEqual(widget.resync(), [])
+            widget.logic.triageResults = lambda: (_ for _ in ()).throw(triageapi.TriageApiError("down"))
+            widget.resync()
+            widget.logic.triageResults = lambda: {old.study_uid: old}
+            self.assertFalse(any(finished for finished, _ in widget.resync()))
+        finally:
+            del widget.logic.triageUrl, widget.logic.triageHealth, widget.logic.triageResults
+            widget.results, widget.synced, widget.triageError = saved
 
     def test_ResultsMissedByTheStreamComeBack(self):
         self.delayDisplay("A result sent while the event stream was down, or never announced, still reaches the list")

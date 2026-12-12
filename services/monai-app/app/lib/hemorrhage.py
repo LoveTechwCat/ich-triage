@@ -115,7 +115,10 @@ class HemorrhageTrain(BasicTrainTask):
 
     def pre_process(self, request, datastore):
         self._dataset_version = datetime.now().strftime("dataset-%Y%m%d-%H%M%S")
-        return datastore.freeze_reviewed(os.path.join(self._datasets_root, self._dataset_version))
+        datalist = datastore.freeze_reviewed(os.path.join(self._datasets_root, self._dataset_version))
+        if not datalist:
+            raise ValueError("no reviewed label to train on: mark labels as reviewed first (research.py review)")
+        return datalist
 
     def train_pre_transforms(self, context):
         keys = ("image", "label")
