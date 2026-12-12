@@ -47,7 +47,7 @@ States: QUEUED, RUNNING, DONE, FAILED, SKIPPED. Only intake runs on one worker a
 - `RESEARCH_SELECT` (decision 7.5): `all`, `none` (default) or accession numbers. A case not selected leaves nothing on the research Orthanc.
 - Fail closed: the worker refuses to start when `RESEARCH_URL` is set and `DEID_KEY` is empty; a series with burned-in annotation is skipped before anything else.
 - Each slice is de-identified by the gateway (basic profile; Study, Series, SOP Instance and Frame of Reference UIDs and the patient replaced by an HMAC of `DEID_KEY`) before anything is sent. The mask is rebuilt as a SEG on the de-identified slices, so it references them.
-- A radiologist fix is never inferred. It is matched to its CT by the source image references in the fix, rebuilt on the de-identified CT (copied too, whether or not the case was selected), and stored as `unreviewed` with `Role=radiologist`, `Author` = a keyed pseudonym of the reader, and `DraftModel` = the model of the AI result it corrects. If `RESEARCH_URL` is empty the fix job is SKIPPED.
+- A radiologist fix is never inferred. It is matched to its CT by the source image references in the fix, rebuilt on the de-identified CT (copied too), and stored as `unreviewed` with `Role=radiologist`, `Author` = a keyed pseudonym of the reader, and `DraftModel` = the model of the AI result it corrects. If `RESEARCH_URL` is empty, or `RESEARCH_SELECT` does not select the case, the fix job is SKIPPED.
 
 ### Reviews to research
 
@@ -61,7 +61,7 @@ A thread (one worker at a time, advisory lock) files each new row of table `revi
 | REJECTED `MISSED_HEMORRHAGE` | The CT, label `needs-annotation` | A hemorrhage the AI missed: first in the annotation queue of MONAI Label |
 | CORRECTED | Nothing here | The FIX job already copies the correction |
 
-The outcome goes to `reviews.research`. A failed copy is tried again after 30 s and 60 s, then recorded as `failed: ...`. The UIDs are keyed hashes, so a copy made twice is the same copy. The research Orthanc must declare `Decision` and `Reason` in `UserMetadata`.
+A review of a case that `RESEARCH_SELECT` does not select is closed as `not selected` and copies nothing. The outcome goes to `reviews.research`. A failed copy is tried again after 30 s and 60 s, then recorded as `failed: ...`. The UIDs are keyed hashes, so a copy made twice is the same copy. The research Orthanc must declare `Decision` and `Reason` in `UserMetadata`.
 
 ### Settings
 
@@ -76,7 +76,7 @@ The outcome goes to `reviews.research`. A failed copy is tried again after 30 s 
 | `ICH_POSITIVE_MIN_ML` | 0.1 | POSITIVE threshold (decision 7.2) |
 | `RESEARCH_URL`, `RESEARCH_USER`, `RESEARCH_PASSWORD` | empty | Research Orthanc; empty disables every copy |
 | `DEID_KEY` | empty | Key of the keyed hash; required with `RESEARCH_URL` |
-| `RESEARCH_SELECT` | `none` | Cases copied with their AI draft |
+| `RESEARCH_SELECT` | `none` | Cases copied to research: AI draft, reviews and radiologist fixes |
 | `WORKER_THREADS`, `POLL_SECONDS` | 1, 1 | Job threads, idle poll |
 | `IAN_LISTEN_PORT`, `IAN_AE_TITLE`, `IAN_CALLING_AETS` | empty (off), `AI_WORKER`, `DCM4CHEE` | IAN receiver: port, called AE, calling AE titles accepted |
 | `SWEEP_AFTER_SECONDS`, `JOB_LEASE_SECONDS`, `MAX_ATTEMPTS` | 180, 900, 3 | Job table timing |

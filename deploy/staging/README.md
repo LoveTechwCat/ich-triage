@@ -130,7 +130,7 @@ For each CT series the PACS exports, the worker:
 5. copies the case de-identified (keyed hash with `DEID_KEY`) to the research Orthanc, with the mask as a `draft`,
    only when `RESEARCH_SELECT` selects its accession number;
 6. for a radiologist fix (a SEG from `ich-triage-slicer`, sent on by the PACS's second export rule), never runs the
-   AI: it rebuilds the fix on the de-identified CT and stores both on the research Orthanc, labelled `unreviewed`
+   AI and, when `RESEARCH_SELECT` selects the case, rebuilds the fix on the de-identified CT and stores both on the research Orthanc, labelled `unreviewed`
    with author role `radiologist`.
 
 To use the mock AI instead of MONAI (CT-ICH ground truth, matched by voxel content, so a correct overlay proves the
