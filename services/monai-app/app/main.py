@@ -13,7 +13,6 @@ from monailabel.config import settings
 from monailabel.interfaces.app import MONAILabelApp
 from monailabel.interfaces.datastore import DefaultLabelTag
 from monailabel.tasks.activelearning.first import First
-from monailabel.tasks.activelearning.random import Random
 
 from lib.click import HemorrhageClick
 from lib.hemorrhage import LABELS, HemorrhageInfer, HemorrhageTrain
@@ -75,4 +74,4 @@ class MyApp(MONAILabelApp):
             datasets_root=self.conf.get("datasets", "/datasets"), description="Train on the reviewed labels")}
 
     def init_strategies(self):
-        return {"priority": Priority(), "first": First(), "random": Random()} if DEV in self.models else {}
+        return {"priority": Priority(), "first": First()} if DEV in self.models else {}

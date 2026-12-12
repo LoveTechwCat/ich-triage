@@ -49,6 +49,14 @@ def test_review_of_unknown_study_is_an_error(server):
         api.post_review(url, "2.25.404", "CONFIRMED", "R")
 
 
+def test_a_refused_review_says_why(server):
+    """The Triage API, a FastAPI service, puts the reason in "detail"."""
+    _, url = server
+    push(url, {"studyInstanceUid": UID, "state": "DONE", "finding": "POSITIVE"})
+    with pytest.raises(api.TriageApiError, match="fixSeriesUid is required"):
+        api.post_review(url, UID, "CORRECTED", "R")
+
+
 def test_unreachable_api_is_an_error():
     with pytest.raises(api.TriageApiError, match="Cannot reach"):
         api.get_health("http://127.0.0.1:9/api/v1", timeout=1)

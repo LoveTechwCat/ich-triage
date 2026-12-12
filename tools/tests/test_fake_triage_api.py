@@ -61,7 +61,7 @@ def test_result_pushed_in_is_served(api):
 
 def test_bad_result_is_refused(api):
     status, body = call(f"{api}/fake/studies", {"studyInstanceUid": UID, "state": "NEGATIVE"})
-    assert status == 400 and "state" in body["error"]
+    assert status == 400 and "state" in body["detail"]
 
 
 def test_review_is_stored(api):

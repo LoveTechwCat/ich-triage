@@ -63,6 +63,12 @@ class Orthanc:
     def label(self, series_id, label):
         self.call("PUT", f"/series/{series_id}/labels/{label}")
 
+    def series_labels(self, series_id):
+        return self.get(f"/series/{series_id}/labels")
+
+    def unlabel(self, series_id, label):
+        self.call("DELETE", f"/series/{series_id}/labels/{label}")
+
     def metadata(self, series_id, name, value):
         self.call("PUT", f"/series/{series_id}/metadata/{name}", data=value.encode())
 

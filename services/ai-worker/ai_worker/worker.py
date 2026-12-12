@@ -38,6 +38,7 @@ RETRY_BASE_SECONDS = 30
 HEARTBEAT_SECONDS = 10
 SWEEP_SECONDS = 30
 DRAFT, UNREVIEWED, NO_HEMORRHAGE, NEEDS_ANNOTATION = "draft", "unreviewed", "no-hemorrhage", "needs-annotation"
+CASE_LABELS = {DRAFT, UNREVIEWED, "reviewed", NO_HEMORRHAGE, NEEDS_ANNOTATION}
 
 
 def short(error):
@@ -134,9 +135,13 @@ class Worker:
         by_uid = {ds.SOPInstanceUID: ds for ds in (pydicom.dcmread(io.BytesIO(c)) for c in copies)}
         return copies, [by_uid[pseudonym_uid(ds.SOPInstanceUID, key)] for ds in ordered]
 
-    def upload_research(self, copies, seg, label, **metadata):
+    def upload_research(self, copies, seg, label, ct_labels=None, **metadata):
+        """With ct_labels, the CT's case labels become ct_labels, as for a review or a fix of the case."""
+        ct_series = None
         for copy in copies:
-            self.research.store(copy)
+            ct_series = self.research.store(copy)["ParentSeries"]
+        if ct_labels is not None:
+            self.label_ct(ct_series, ct_labels)
         if seg is None:
             return
         series = self.research.store(to_bytes(seg))["ParentSeries"]
@@ -149,10 +154,17 @@ class Worker:
         series = None
         for copy in copies:
             series = self.research.store(copy)["ParentSeries"]
-        for label in labels:
-            self.research.label(series, label)
+        self.label_ct(series, labels)
         for name, value in metadata.items():
             self.research.metadata(series, name, value)
+
+    def label_ct(self, series, labels):
+        """The latest decision on a case replaces the case labels an earlier one left on its CT."""
+        for old in self.research.series_labels(series):
+            if old in CASE_LABELS and old not in labels:
+                self.research.unlabel(series, old)
+        for label in labels:
+            self.research.label(series, label)
 
     # --- FIX job ----------------------------------------------------------------------------------------------
 
@@ -180,7 +192,7 @@ class Worker:
                             content_label="RADIOLOGIST_FIX",
                             content_description=corrected_ai_seg(fix, key), content_creator_name=reader + "^")
         version = store.model_version_of(ct_uid)
-        self.upload_research(copies, copy, UNREVIEWED, Author=reader, Role="radiologist",
+        self.upload_research(copies, copy, UNREVIEWED, ct_labels=(), Author=reader, Role="radiologist",
                              DraftModel=f"{self.config.model_name} {version}" if version else "")
         store.finish(job, "DONE", research="copied", error=None)
         log.info("job %s: radiologist fix stored on the research Orthanc", job["id"])
@@ -240,7 +252,7 @@ class Worker:
                                 content_label="AI_CONFIRMED",
                                 content_description="AI mask confirmed by a radiologist",
                                 content_creator_name=reader + "^")
-            self.upload_research(copies, copy, DRAFT, **metadata)
+            self.upload_research(copies, copy, DRAFT, ct_labels=(), **metadata)
             return "copied, AI mask confirmed as a draft"
         if reason == "MISSED_HEMORRHAGE":
             self.upload_ct(copies, [NEEDS_ANNOTATION], **metadata)

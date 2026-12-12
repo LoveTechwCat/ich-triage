@@ -68,13 +68,14 @@ class Orthanc:
         return {s["MainDicomTags"]["SeriesInstanceUID"]: set(s.get("Labels", []))
                 for s in self.call("POST", "/tools/find", json=query)}
 
-    def mark(self, seg_uid, status, **metadata):
+    def mark(self, seg_uid, status, *labels, **metadata):
         found = self.call("POST", "/tools/lookup", data=seg_uid)
         series_id = next(r["ID"] for r in found if r["Type"] == "Series")
         for label in self.call("GET", f"/series/{series_id}/labels"):
             if label in STATUSES and label != status:
                 self.call("DELETE", f"/series/{series_id}/labels/{label}")
-        self.call("PUT", f"/series/{series_id}/labels/{status}")
+        for label in (status, *labels):
+            self.call("PUT", f"/series/{series_id}/labels/{label}")
         for name, value in metadata.items():
             self.call("PUT", f"/series/{series_id}/metadata/{name}", data=value)
 
@@ -98,7 +99,12 @@ class ResearchDatastore(DICOMWebDatastore):
         return uri
 
     def save_label(self, image_id, label_filename, label_tag, label_info, label_id=""):
-        """A person's save is uploaded as a new SEG series, so no earlier version is overwritten."""
+        """A person's save is uploaded as a new SEG series, so no earlier version is overwritten. An empty save
+        files the CT as a case without hemorrhage, since a SEG cannot have zero segments."""
+        if label_tag == DefaultLabelTag.FINAL and is_empty(label_filename):
+            self.orthanc.mark(image_id, UNREVIEWED, NO_HEMORRHAGE, Author=label_info.get("author", "unknown"),
+                              Role=label_info.get("role", "annotator"))
+            return image_id
         saved = super().save_label(image_id, label_filename, label_tag, label_info, label_id)
         if label_tag == DefaultLabelTag.FINAL:
             draft = self.get_label_by_image_id(image_id, DefaultLabelTag.ORIGINAL)
@@ -164,6 +170,12 @@ class ResearchDatastore(DICOMWebDatastore):
         output = tempfile.NamedTemporaryFile(suffix=".nii.gz", delete=False).name
         sitk.WriteImage(label, output)
         return output
+
+
+def is_empty(label_filename):
+    if label_filename.endswith(".bin"):
+        return False
+    return not sitk.GetArrayFromImage(sitk.ReadImage(label_filename)).any()
 
 
 def negative_cases(ct_labels):

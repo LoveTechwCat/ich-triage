@@ -89,6 +89,12 @@ class FakeOrthanc:
     def label(self, sid, label):
         self.labels.setdefault(sid, set()).add(label)
 
+    def series_labels(self, sid):
+        return sorted(self.labels.get(sid, set()))
+
+    def unlabel(self, sid, label):
+        self.labels.get(sid, set()).discard(label)
+
     def metadata(self, sid, name, value):
         if name not in DECLARED_METADATA:
             raise requests.HTTPError(f"404 Client Error: metadata {name} is not declared in UserMetadata")

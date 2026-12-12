@@ -149,6 +149,83 @@ def test_a_click_off_the_blood_snaps_to_the_nearest_blood_voxel():
         assert np.asanyarray(nib.load(result_file).dataobj)[70:84, 60:74, 9:12].all()
 
 
+def test_training_does_not_need_mlflow():
+    from monailabel.config import settings
+    assert not settings.MONAI_LABEL_TRACKING_ENABLED, "MLflow is not installed, so its tracking handler must stay off"
+
+
+def test_training_without_reviewed_labels_says_so():
+    from lib.hemorrhage import HemorrhageTrain
+
+    class Datastore:
+        def freeze_reviewed(self, dataset_dir):
+            return []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        task = HemorrhageTrain(model_dir=tmp, publish_path=os.path.join(tmp, "dev.pt"), registry=Registry(tmp),
+                               datasets_root=tmp, description="")
+        try:
+            task.pre_process({}, Datastore())
+        except ValueError as error:
+            assert "no reviewed label" in str(error), error
+        else:
+            raise AssertionError("training started without data")
+
+
+def test_the_strategies_are_the_ones_that_work_on_this_datastore():
+    from types import SimpleNamespace
+    from main import DEV, MyApp
+    assert set(MyApp.init_strategies(SimpleNamespace(models=[DEV]))) == {"priority", "first"}
+
+
+def test_an_empty_save_files_the_ct_as_a_case_without_hemorrhage():
+    from lib.research import NO_HEMORRHAGE, UNREVIEWED, ResearchDatastore
+    from monailabel.interfaces.datastore import DefaultLabelTag
+
+    class FakeOrthanc:
+        def __init__(self):
+            self.marked = []
+
+        def mark(self, uid, status, *labels, **metadata):
+            self.marked.append((uid, status, labels, metadata))
+
+    datastore = ResearchDatastore.__new__(ResearchDatastore)
+    datastore.orthanc = FakeOrthanc()
+    with tempfile.TemporaryDirectory() as tmp:
+        label = os.path.join(tmp, "label.nii.gz")
+        nib.save(nib.Nifti1Image(np.zeros((8, 8, 4), np.uint8), np.eye(4)), label)
+        assert datastore.save_label("1.2", label, DefaultLabelTag.FINAL, {"author": "ann"}) == "1.2"
+    assert datastore.orthanc.marked == [("1.2", UNREVIEWED, (NO_HEMORRHAGE,), {"Author": "ann", "Role": "annotator"})]
+
+
+def noisy(volume, seed=0):
+    return (volume + np.random.default_rng(seed).normal(0, 8, volume.shape)).astype(np.int16)
+
+
+def test_a_click_on_parenchyma_adds_nothing():
+    from lib.click import HemorrhageClick
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path, _ = click_case(tmp)
+        image = nib.load(image_path)
+        nib.save(nib.Nifti1Image(noisy(np.asanyarray(image.dataobj)), image.affine), image_path)
+        task = HemorrhageClick(draft_label=lambda image_id: None)
+        result_file, _ = task({"image": image_path, "image_id": "1.2", "foreground": [[50, 100, 10]],
+                               "background": []})
+        assert not np.asanyarray(nib.load(result_file).dataobj).any(), "noise in brain tissue is not blood"
+
+
+def test_a_click_on_noisy_blood_still_grows_it():
+    from lib.click import HemorrhageClick
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path, _ = click_case(tmp)
+        image = nib.load(image_path)
+        nib.save(nib.Nifti1Image(noisy(np.asanyarray(image.dataobj)), image.affine), image_path)
+        task = HemorrhageClick(draft_label=lambda image_id: None)
+        result_file, _ = task({"image": image_path, "image_id": "1.2", "foreground": [[77, 66, 10]],
+                               "background": []})
+        assert np.asanyarray(nib.load(result_file).dataobj)[70:84, 60:74, 9:12].mean() > 0.9
+
+
 if __name__ == "__main__":
     for name, check in list(globals().items()):
         if name.startswith("test_"):
