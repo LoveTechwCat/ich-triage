@@ -460,7 +460,7 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             return
         if show:
             self.askOwnReadOnce()
-        self.correction.GetDisplayNode().SetVisibility(show)
+        self.showMask(self.correction, show)
         self.ui.showFixButton.text = _("Hide saved correction") if show else _("Show saved correction")
 
     REJECT_TEXT = {"NO_HEMORRHAGE": _("No hemorrhage"), "MISSED_HEMORRHAGE": _("Hemorrhage missed")}
@@ -552,12 +552,23 @@ class ICHTriageWidget(ScriptedLoadableModuleWidget):
             self.ui.reviewLabel.text = _("Correction saved to the PACS.")
         return True
 
+    @staticmethod
+    def showMask(node, show: bool) -> None:
+        """Show a mask in the slice views and, as a surface, in the 3D view centred on it; or hide it everywhere."""
+        if show:
+            node.CreateClosedSurfaceRepresentation()
+            node.GetDisplayNode().SetVisibility3D(True)
+        node.GetDisplayNode().SetVisibility(show)
+        layout = slicer.app.layoutManager()
+        if show and layout and layout.threeDViewCount:
+            layout.threeDWidget(0).threeDView().resetFocalPoint()
+
     def onShowMask(self, show: bool) -> None:
         if not self.aiResult or not self.aiResult.segmentation:
             return
         if show:
             self.askOwnReadOnce()
-        self.aiResult.segmentation.GetDisplayNode().SetVisibility(show)
+        self.showMask(self.aiResult.segmentation, show)
         self.ui.showMaskButton.text = _("Hide AI mask") if show else _("Show AI mask")
 
 
@@ -939,6 +950,7 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.test_RejectNamesWhatTheAiGotWrong,
             self.test_CriticalResultRaisesAnAlert,
             self.test_ResultsMissedByTheStreamComeBack,
+            self.test_ShownMaskAppearsIn3D,
         ):
             self.setUp()
             try:
@@ -1270,6 +1282,26 @@ class ICHTriageTest(ScriptedLoadableModuleTest):
             self.assertFalse(widget.fix.GetDisplayNode().GetVisibility())
         finally:
             del widget.logic.saveCorrection, widget.logic.triageUrl
+            widget.aiResult, widget.fix, widget.correction = None, None, None
+
+    def test_ShownMaskAppearsIn3D(self):
+        self.delayDisplay("Show AI mask and Show saved correction also draw the mask in the 3D view")
+        widget, ai = self._widgetWithAiMask()
+        saved = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "Saved correction")
+        saved.CreateDefaultDisplayNodes()
+        saved.GetSegmentation().AddEmptySegment("Hemorrhage")
+        saved.GetDisplayNode().SetVisibility(False)
+        widget.correction = saved
+        surface = slicer.vtkSegmentationConverter.GetSegmentationClosedSurfaceRepresentationName()
+        try:
+            widget.ui.showMaskButton.checked = True
+            self.assertTrue(ai.GetSegmentation().ContainsRepresentation(surface))
+            self.assertTrue(ai.GetDisplayNode().GetVisibility3D())
+            widget.onShowFix(True)
+            self.assertTrue(saved.GetSegmentation().ContainsRepresentation(surface))
+            widget.ui.showMaskButton.checked = False
+            self.assertFalse(ai.GetDisplayNode().GetVisibility())
+        finally:
             widget.aiResult, widget.fix, widget.correction = None, None, None
 
     def test_CorrectingAgainStartsFromTheSavedCorrection(self):
