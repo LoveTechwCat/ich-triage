@@ -95,6 +95,60 @@ def test_the_annotation_queue_puts_missed_hemorrhages_first():
     assert Priority()({}, Datastore()) == {"id": "1.1"}
 
 
+def click_case(tmp):
+    """Brain at 35 HU with skull at 1000 HU, blood the draft has (A) and blood the AI missed (B), both at 70 HU."""
+    affine = np.diag([0.5, 0.5, 5.0, 1.0])
+    volume = np.full((120, 120, 20), 35, dtype=np.int16)
+    volume[:5], volume[-5:], volume[:, :5], volume[:, -5:] = 1000, 1000, 1000, 1000
+    volume[20:30, 20:30, 8:11] = 70
+    volume[70:84, 60:74, 9:12] = 70
+    draft = np.zeros(volume.shape, dtype=np.uint8)
+    draft[20:30, 20:30, 8:11] = 1
+    image_path, draft_path = os.path.join(tmp, "ct.nii.gz"), os.path.join(tmp, "draft.nii.gz")
+    nib.save(nib.Nifti1Image(volume, affine), image_path)
+    nib.save(nib.Nifti1Image(draft, affine), draft_path)
+    return image_path, draft_path
+
+
+def test_a_click_adds_the_missed_blood_to_the_draft():
+    from lib.click import HemorrhageClick
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path, draft_path = click_case(tmp)
+        task = HemorrhageClick(draft_label=lambda image_id: draft_path if image_id == "1.2" else None)
+        result_file, result = task({"image": image_path, "image_id": "1.2", "foreground": [[77, 66, 10]],
+                                    "background": []})
+        mask = np.asanyarray(nib.load(result_file).dataobj)
+
+        assert mask[20:30, 20:30, 8:11].all(), "the draft stays, since the client replaces the whole segment"
+        assert mask[70:84, 60:74, 9:12].all(), "the clicked blood is added"
+        assert mask.sum() == 10 * 10 * 3 + 14 * 14 * 3, "brain and skull stay out"
+        assert result["label_names"] == {"hemorrhage": 1}
+        assert task.info()["type"] == "deepgrow"
+
+
+def test_a_background_click_removes_the_blood_around_it():
+    from lib.click import HemorrhageClick
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path, draft_path = click_case(tmp)
+        task = HemorrhageClick(draft_label=lambda image_id: None)
+        result_file, _ = task({"image": image_path, "image_id": "1.2", "foreground": [[77, 66, 10], [25, 25, 9]],
+                               "background": [[25, 25, 9]]})
+        mask = np.asanyarray(nib.load(result_file).dataobj)
+
+        assert not mask[20:30, 20:30, 8:11].any()
+        assert mask[70:84, 60:74, 9:12].all()
+
+
+def test_a_click_off_the_blood_snaps_to_the_nearest_blood_voxel():
+    from lib.click import HemorrhageClick
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path, _ = click_case(tmp)
+        task = HemorrhageClick(draft_label=lambda image_id: None)
+        result_file, _ = task({"image": image_path, "image_id": "1.2", "foreground": [[68, 66, 10]],
+                               "background": []})
+        assert np.asanyarray(nib.load(result_file).dataobj)[70:84, 60:74, 9:12].all()
+
+
 if __name__ == "__main__":
     for name, check in list(globals().items()):
         if name.startswith("test_"):

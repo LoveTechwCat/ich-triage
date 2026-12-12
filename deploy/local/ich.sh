@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the whole ICH triage system on one Linux machine with Docker Engine: PACS, gateway with the AI worker,
-# Triage API and mock AI, research Orthanc, and 3D Slicer with the ICH Triage module.
+# Triage API and mock AI, research Orthanc and research MONAI Label server, and 3D Slicer with the ICH Triage module.
 #
 # Uses the staging compose projects in deploy/staging with two overrides per project: windows/<project>.yml keeps
 # data in Docker volumes, linux/<project>.yml joins the containers that talk across projects to the network
@@ -106,7 +106,8 @@ cmd_start() {
   say "database"; compose database up -d
   say "storage"; compose storage up -d
   say "PACS"; compose pacs up -d
-  say "research Orthanc"; compose research up -d orthanc
+  say "research Orthanc and research MONAI Label server, built from this checkout"
+  compose research up -d --build orthanc monai
   say "gateway (Orthanc, AI worker, Triage API, mock AI), built from this checkout"
   compose gateway up -d --build --remove-orphans
   say "waiting for the PACS and the AI (dcm4chee and the mock AI take a few minutes)"
